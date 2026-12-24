@@ -761,9 +761,9 @@ function maybeShowAgreement() {
   document.body.style.overflow = 'hidden';
   const card = openModal('<div class="modal-head"><h3>' + esc(ag.title || '阅读协议') + '</h3></div>'
     + '<div class="rich-content">' + sanitizeHTML(ag.content) + '</div>'
+    + '<p class="agree-warn" id="agWarn" hidden>需要接受协议后才能继续浏览。</p>'
     + '<div class="agree-actions"><button type="button" class="btn btn-ghost" id="agNo">不同意</button>'
-    + '<button type="button" class="btn btn-primary" id="agYes">我接受并继续</button></div>'
-    + '<p class="agree-warn" id="agWarn" hidden>需要接受协议后才能继续浏览。</p>', { lock: true });
+    + '<button type="button" class="btn btn-primary" id="agYes">我接受并继续</button></div>', { lock: true });
   card.querySelector('#agNo').addEventListener('click', () => { card.querySelector('#agWarn').hidden = false; });
   card.querySelector('#agYes').addEventListener('click', () => {
     localStorage.setItem('shop_agreed', agreeSig(ag.content));
