@@ -1,9 +1,6 @@
 # 运行数据与备份（含客户资料/管理员凭据，禁止入库）
-/data/
-/data/db.json
-/data/db.json.tmp
-/data/db.json.bak
-/data/backups/
+/data/*
+!/data/df.json
 
 # 密钥与本地配置
 .env

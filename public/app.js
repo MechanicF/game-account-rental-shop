@@ -74,7 +74,7 @@ var FIELDS = [
   { key:'deposit',     label:'押金',               short:'押金',        adminOnly:true, placeholder:'如：50元' },
   { key:'contactTime', label:'可以联系到的时间段', short:'联系时间段',  placeholder:'如：白天' },
   { key:'realname',    label:'是否为本人实名',     short:'本人实名',    select:['是','否'] },
-  { key:'phone',       label:'联系电话',           short:'联系电话',    adminOnly:true,    placeholder:'选填，仅后台可见' }
+  { key:'phone',       label:'联系电话',           short:'联系电话',    placeholder:'选填，默认仅后台可见' }
 ];
 function fullLabel(fd){ return fd.label + (fd.note ? '（'+fd.note+'）' : ''); }
 
@@ -353,6 +353,9 @@ function genFields(containerId, prefix){
       }).join('')+'</select>';
     } else if(fd.textarea){
       html+='<textarea id="'+fid+'" rows="2" placeholder="'+esc(fd.placeholder||'')+'"></textarea>';
+      if(fd.key==='skins'){
+        html+='<input type="text" list="dfNames" class="df-pick" data-target="'+fid+'" placeholder="联想添加：输入武器/干员名后回车追加" style="margin-top:6px">';
+      }
     } else {
       html+='<input id="'+fid+'" type="text" placeholder="'+esc(fd.placeholder||'')+'">';
     }
@@ -946,3 +949,30 @@ function sanitizeHTML(html) {
   clean(root);
   return root.innerHTML;
 }
+
+/* ======================= 三角洲数据联想（delta-force-core） ======================= */
+var dfLoaded=false;
+function loadDfNames(){
+  if(dfLoaded) return; dfLoaded=true;
+  fetch('/api/df').then(function(r){ return r.json(); }).then(function(d){
+    var names=[];
+    (d.weapons||[]).forEach(function(c){ (c.weapons||[]).forEach(function(w){ names.push(w.name); }); });
+    (d.operators||[]).forEach(function(c){ (c.operators||[]).forEach(function(o){ names.push(o.name); }); });
+    var dl=document.createElement('datalist'); dl.id='dfNames';
+    dl.innerHTML=names.map(function(n){ return '<option value="'+esc(n)+'">'; }).join('');
+    document.body.appendChild(dl);
+  }).catch(function(){ dfLoaded=false; });
+}
+document.addEventListener('keydown', function(ev){
+  var t=ev.target;
+  if(t && t.classList && t.classList.contains('df-pick') && ev.key==='Enter'){
+    ev.preventDefault();
+    var v=String(t.value||'').trim(); if(!v) return;
+    var ta=document.getElementById(t.getAttribute('data-target'));
+    if(ta){ ta.value=ta.value.trim() ? ta.value.replace(/[，,、\s]+$/,'')+'，'+v : v; }
+    t.value='';
+  }
+});
+document.addEventListener('focusin', function(ev){
+  if(ev.target && ev.target.classList && ev.target.classList.contains('df-pick')) loadDfNames();
+});

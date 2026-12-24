@@ -1795,3 +1795,36 @@
 (function(){
   if(typeof renderFrontend==='function'){ renderFrontend(); }
 })();
+
+/* ===== 三角洲数据版本/手动更新（delta-force-core） ===== */
+(function(){
+  if(window.__dfCardReady){ return; }
+  window.__dfCardReady = true;
+  function fillDf(){
+    var el=document.getElementById('dfInfo'); if(!el){ return; }
+    fetch('/api/df').then(function(r){ return r.json(); }).then(function(d){
+      el.textContent='数据版本 '+(d.version||'?')+'，更新于 '+(d.updatedAt||'?')+'（每日自动检查更新）';
+    }).catch(function(){ el.textContent='数据版本读取失败'; });
+  }
+  function buildDfCard(){
+    var sec=document.getElementById('view-settings');
+    if(!sec || document.getElementById('dfAdminCard')){ return; }
+    var card=document.createElement('div');
+    card.className='set-card'; card.id='dfAdminCard';
+    card.innerHTML='<h4>🎯 三角洲游戏数据</h4>'
+      +'<p id="dfInfo" style="color:#98a2b8;font-size:13px;margin:0 0 12px">加载中…</p>'
+      +'<button type="button" class="btn btn-primary" id="dfUpdateBtn">🔄 立即更新</button>';
+    sec.insertBefore(card, sec.lastElementChild);
+    document.getElementById('dfUpdateBtn').addEventListener('click', function(){
+      var btn=this; btn.disabled=true; btn.textContent='更新中…';
+      api('/api/admin/df/update',{method:'POST'}).then(function(r){
+        toast('游戏数据已更新：'+(r.version||'')+' ✅'); fillDf();
+      }).catch(function(e){ toast('更新失败：'+e.message); }).then(function(){
+        btn.disabled=false; btn.textContent='🔄 立即更新';
+      });
+    });
+    fillDf();
+  }
+  addHook('settings', buildDfCard);
+  buildDfCard();
+})();

@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/subtle"
@@ -21,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -36,6 +38,42 @@ import (
 
 //go:embed public
 var publicFS embed.FS
+
+// 三角洲游戏数据（delta-force-core）兜底副本；运行时优先读 data/df.json（每日定时更新）
+//
+//go:embed data/df.json
+var dfEmbed []byte
+
+var (
+	dfMu    sync.Mutex
+	dfCache Obj
+	dfMtime time.Time
+)
+
+// dfData 返回游戏数据：data/df.json 存在且 mtime 变化时重载，否则用内嵌兜底
+func dfData() Obj {
+	dfMu.Lock()
+	defer dfMu.Unlock()
+	f := filepath.Join(baseDir, "data", "df.json")
+	if st, err := os.Stat(f); err == nil && (dfCache == nil || !st.ModTime().Equal(dfMtime)) {
+		if b, err := os.ReadFile(f); err == nil {
+			var o Obj
+			if json.Unmarshal(b, &o) == nil && o["operators"] != nil {
+				dfCache, dfMtime = o, st.ModTime()
+			}
+		}
+	}
+	if dfCache == nil {
+		var o Obj
+		_ = json.Unmarshal(dfEmbed, &o)
+		dfCache = o
+	}
+	out := Obj{"ok": true}
+	for k, v := range dfCache {
+		out[k] = v
+	}
+	return out
+}
 
 type Obj = map[string]any
 
@@ -1331,6 +1369,31 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string, g *lockGuard) {
 	}
 	if method == "GET" && p == "/api/store" {
 		sendJSON(w, r, 200, Obj{"ok": true, "settings": publicSettings(), "products": publicProducts()})
+		return
+	}
+	if method == "GET" && p == "/api/df" {
+		sendJSON(w, r, 200, dfData())
+		return
+	}
+	if method == "POST" && p == "/api/admin/df/update" {
+		authRoute(w, r, func() {
+			cmdStr := os.Getenv("DF_UPDATE_CMD")
+			if cmdStr == "" {
+				sendJSON(w, r, 500, Obj{"ok": false, "msg": "未配置 DF_UPDATE_CMD，无法手动更新（每日定时更新不受影响）"})
+				return
+			}
+			g.unlock() // 更新脚本跑网络，锁外执行不堵前台
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			out, err := exec.CommandContext(ctx, "sh", "-c", cmdStr).CombinedOutput()
+			cancel()
+			g.lockWrite()
+			if err != nil {
+				sendJSON(w, r, 500, Obj{"ok": false, "msg": "更新失败：" + strings.TrimSpace(string(out))})
+				return
+			}
+			d := dfData()
+			sendJSON(w, r, 200, Obj{"ok": true, "msg": strings.TrimSpace(string(out)), "version": d["version"], "updatedAt": d["updatedAt"]})
+		})
 		return
 	}
 
