@@ -379,7 +379,8 @@ function skinChipsHTML(fd, v) {
 }
 const LEGACY_SKINS_FIELD = { key:'skins', label:'红皮/刀皮（旧）', short:'红皮/刀皮', wide:true, multi:true };
 function fieldValueHTML(fd, v) {
-  if (fd.multi || fd.textarea) return skinChipsHTML(fd, v);
+  if (fd.multi) return skinChipsHTML(fd, v);
+  if (fd.textarea) return '<span class="fld-textarea">' + esc(v) + '</span>';
   return esc(v);
 }
 function orderedFilled(p) {
@@ -469,12 +470,13 @@ function tableHTML(list) {
       + '<div class="tcell ops">'
       +   (hiddenCols.length ? '<button type="button" class="btn btn-ghost btn-sm" data-toggle-detail="' + esc(p.id) + '">' + (view.openIds.has(p.id) ? '收起' : '详情') + '</button>' : '')
       +   '<button type="button" class="btn btn-primary btn-sm" data-copy-id="' + esc(p.id) + '">复制编号</button>'
-      + '</div></div>';
-    if (hiddenCols.length && view.openIds.has(p.id)) {
-      html += '<div class="t-detail-row">' + fieldGridHTML(p, hiddenCols.filter(fd => {
-        const v = f[fd.key]; return v != null && String(v).trim() !== '';
-      })) + '</div>';
-    }
+      + '</div>'
+      + (hiddenCols.length && view.openIds.has(p.id)
+          ? '<div class="t-detail-row">' + fieldGridHTML(p, hiddenCols.filter(fd => {
+              const v = f[fd.key]; return v != null && String(v).trim() !== '';
+            })) + '</div>'
+          : '')
+      + '</div>';
   });
   return html + '</div>';
 }

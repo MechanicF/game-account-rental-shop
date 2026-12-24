@@ -856,3 +856,5 @@ input,select,textarea{transition:border-color .18s var(--ease),box-shadow .18s v
   .toolbar{background:#eef1f5;-webkit-backdrop-filter:none;backdrop-filter:none}
   .modal-back{-webkit-backdrop-filter:none;backdrop-filter:none}
 }
+
+.fld-textarea{white-space:pre-wrap;word-break:break-word}

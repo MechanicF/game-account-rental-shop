@@ -48,8 +48,8 @@ func webdavConfigFrom(src Obj) webdavConfig {
 
 // 调用方不持有 mu
 func currentWebdavConfig() webdavConfig {
-	mu.Lock()
-	defer mu.Unlock()
+	mu.RLock()
+	defer mu.RUnlock()
 	return webdavConfigFrom(asObj(settings()["webdav"]))
 }
 

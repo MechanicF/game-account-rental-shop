@@ -366,10 +366,13 @@ func initDB() {
 }
 
 /* ---------------- 数据备份（脱敏） ---------------- */
-func sanitizedSettings(src Obj) Obj {
+func sanitizedSettings(src Obj, forExport bool) Obj {
 	out := Obj{}
 	for k, v := range src {
 		out[k] = v
+	}
+	if forExport {
+		delete(out, "adminPath") // 后台入口路径不进备份/导出（后台状态仍需回传给店主本人）
 	}
 	delete(out, "relinkApiKey") // 旧版残留字段脱敏：导出/快照/后台状态均不回传
 	delete(out, "showVerify")
@@ -397,7 +400,7 @@ func exportPayload() Obj {
 	return Obj{
 		"ok": true, "app": "shop",
 		"exportedAt": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
-		"settings":   sanitizedSettings(settings()),
+		"settings":   sanitizedSettings(settings(), true),
 		"products":   prods, "pending": pend,
 	}
 }
@@ -438,10 +441,11 @@ func backupDB(force bool) (string, error) {
 }
 func backupDBInner(force bool) (string, error) {
 	dir := backupDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		fmt.Fprintln(os.Stderr, "[shop] 备份失败:", err)
 		return "", err
 	}
+	_ = os.Chmod(dir, 0o700) // 存量目录权限收紧
 	d := time.Now()
 	stamp := d.Format("20060102")
 	if !force {
@@ -1058,7 +1062,7 @@ func statePayload() Obj {
 	}
 	return Obj{
 		"ok": true, "mustChangePassword": adminObj() == nil,
-		"settings": sanitizedSettings(settings()), "products": prods, "pending": pend,
+		"settings": sanitizedSettings(settings(), false), "products": prods, "pending": pend,
 	}
 }
 func padID(n int) string { return fmt.Sprintf("%04d", n) }
@@ -1242,12 +1246,7 @@ func cleanRestoredSettings(cur, inc Obj) Obj {
 			out["nextId"] = float64(n)
 		}
 	}
-	if v, ok := inc["adminPath"]; ok {
-		ap := cleanAdminPathInput(v)
-		if len(ap) >= 4 && !strings.EqualFold(ap, "api") && !strings.EqualFold(ap, "index.html") {
-			out["adminPath"] = ap
-		}
-	}
+	// adminPath 不采用备份值（旧备份含该字段也不覆盖当前入口），保留 cur 的
 	if v, ok := inc["filters"]; ok {
 		out["filters"] = cleanFilters(v)
 	}
@@ -1333,13 +1332,15 @@ func applyRestorePayload(b Obj) (Obj, int) {
 		}
 		prods = append(prods, np)
 	}
+	oldProducts, oldSettings, oldPending := db["products"], db["settings"], db["pending"]
 	db["products"] = prods
 	db["settings"] = cleanRestoredSettings(settings(), asObj(b["settings"]))
-	db["pending"] = cleanRestoredPending(b["pending"], asArr(db["pending"]))
+	db["pending"] = cleanRestoredPending(b["pending"], []any{})
 	if jsStr(settings()["adminPath"]) == "" {
 		settings()["adminPath"] = genAdminPath()
 	}
 	if err := saveDB(); err != nil {
+		db["products"], db["settings"], db["pending"] = oldProducts, oldSettings, oldPending
 		return Obj{"ok": false, "msg": "保存失败，请稍后重试"}, 500
 	}
 	fmt.Println("[shop] 数据已恢复，商品数:", len(prods))
@@ -1945,9 +1946,10 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string, g *lockGuard) {
 					err = fmt.Errorf("下载内容不是有效备份（缺少商品数据）")
 				} else {
 					dir := backupDir()
-					_ = os.MkdirAll(dir, 0o755)
+					_ = os.MkdirAll(dir, 0o700)
+					_ = os.Chmod(dir, 0o700)
 					localName := "db-webdav-" + strings.TrimPrefix(name, "db-")
-					if werr := os.WriteFile(filepath.Join(dir, localName), buf, 0o644); werr != nil {
+					if werr := os.WriteFile(filepath.Join(dir, localName), buf, 0o600); werr != nil {
 						err = werr
 					} else {
 						fmt.Println("[shop] WebDAV 备份已下载到本地:", localName)
