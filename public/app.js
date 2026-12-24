@@ -878,7 +878,9 @@ function openApply() {
   applyVerifySession = '';
   const card = openModal(modalHead('自助上架')
     + '<div id="applyFormWrap"><p class="hint">填写账号信息提交给店主，<b>审核通过后</b>才会在店铺展示。'
-    + (store.settings.requireVerify ? '本站要求先扫码核实账号后才能提交。' : '扫码核实后展示时带「已核实」标记，更容易成交。') + '</p>'
+    + (store.settings.relinkEnabled
+        ? (store.settings.requireVerify ? '本站要求先扫码核实账号后才能提交。' : '扫码核实后展示时带「已核实」标记，更容易成交。')
+        : '') + '</p>'
     + '<form id="applyForm" novalidate>'
     +   '<div class="form-grid">'
     +     '<div class="form-group"><label for="a_name">游戏昵称 <span class="req">*</span></label>'
@@ -1124,6 +1126,7 @@ function openForm(p) {
   $('f_highlight').checked = p ? !!p.highlight : false;
   document.querySelector('#productForm button[type=submit]').textContent = '保存商品';
   const cg = $('peContactGroup'); if (cg) cg.remove();
+  $('relinkFormBtn').hidden = !store.settings.showVerify;
   updateVerifyNote();
   updateImagePreview();
   showView('form');
@@ -1604,6 +1607,7 @@ function buildRelinkCard() {
     + '<div class="form-group wide"><label for="relinkKey">Relink API Key</label>'
     +   '<input id="relinkKey" type="password" placeholder="留空表示不修改" autocomplete="off"></div>'
     + '<p class="form-hint" id="relinkStatus"></p>'
+    + '<label class="check-line" style="margin-top:12px"><input type="checkbox" id="showVerify"> 显示扫码核实入口（前台自助上架与后台编辑商品，默认隐藏）</label><br>'
     + '<label class="check-line" style="margin-top:12px"><input type="checkbox" id="requireVerify"> 强制核实：自助上架必须先扫码核实才能提交</label>'
     + '<div class="btn-row" style="margin-top:14px">'
     +   '<button type="button" class="btn btn-primary" id="relinkSave">保存核实设置</button>'
@@ -1613,6 +1617,7 @@ function buildRelinkCard() {
       await putSettings({
         relinkApiKey: $('relinkKey').value.trim(),
         requireVerify: $('requireVerify').checked,
+        showVerify: $('showVerify').checked,
       }, '核实设置已保存');
       $('relinkKey').value = '';
     } catch (e) { toast(e.message); }
@@ -1620,7 +1625,7 @@ function buildRelinkCard() {
   $('relinkClear').addEventListener('click', async () => {
     if (!confirm('确定清除 Relink API Key 吗？清除后扫码核实功能关闭。')) return;
     try {
-      await putSettings({ relinkApiKey: '', relinkApiKeyClear: true, requireVerify: false }, 'API Key 已清除');
+      await putSettings({ relinkApiKey: '', relinkApiKeyClear: true, requireVerify: false, showVerify: false }, 'API Key 已清除');
     } catch (e) { toast(e.message); }
   });
 }
@@ -1861,8 +1866,9 @@ function fillSettingsUI() {
   const ag = s.agreement || {};
   $('agrTitle').value = ag.title || ''; $('agrContent').value = ag.content || '';
   $('agrEnabled').checked = ag.enabled !== false;
-  $('relinkStatus').textContent = s.hasRelinkApiKey ? '当前已配置 API Key，扫码核实已开启。' : '当前未配置 API Key，扫码核实未开启。';
+  $('relinkStatus').textContent = s.hasRelinkApiKey ? '当前已配置 API Key' + (s.showVerify ? '，扫码核实入口已显示。' : '，扫码核实入口已隐藏（勾选下方开关后显示）。') : '当前未配置 API Key，扫码核实未开启。';
   $('requireVerify').checked = !!s.requireVerify;
+  $('showVerify').checked = !!s.showVerify;
   const wd = s.webdav || {};
   $('wdUrl').value = wd.url || ''; $('wdUser').value = wd.username || '';
   $('wdDir').value = wd.remoteDir || 'shop-backups';

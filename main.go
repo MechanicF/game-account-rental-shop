@@ -1062,8 +1062,8 @@ func publicSettings() Obj {
 		"cs":            objOrNull(s["cs"]),
 		"popup":         objOrNull(s["popup"]),
 		"agreement":     objOrNull(s["agreement"]),
-		"relinkEnabled": strings.TrimSpace(jsStr(s["relinkApiKey"])) != "",
-		"requireVerify": jsTruthy(s["requireVerify"]),
+		"relinkEnabled": strings.TrimSpace(jsStr(s["relinkApiKey"])) != "" && jsTruthy(s["showVerify"]),
+		"requireVerify": jsTruthy(s["showVerify"]) && jsTruthy(s["requireVerify"]),
 	}
 }
 func strOr(v any, d string) string {
@@ -1300,6 +1300,9 @@ func cleanRestoredSettings(cur, inc Obj) Obj {
 	}
 	if v, ok := inc["requireVerify"]; ok {
 		out["requireVerify"] = jsTruthy(v)
+	}
+	if v, ok := inc["showVerify"]; ok {
+		out["showVerify"] = jsTruthy(v)
 	}
 	if v, ok := inc["webdav"]; ok {
 		prevW := asObj(cur["webdav"])
@@ -1676,7 +1679,7 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string, g *lockGuard) {
 		if sid := jsStr(b["relinkSessionId"]); sid != "" {
 			verified = relinkTakeResult(sid)
 		}
-		if jsTruthy(settings()["requireVerify"]) && verified == nil {
+		if jsTruthy(settings()["showVerify"]) && jsTruthy(settings()["requireVerify"]) && verified == nil {
 			sendJSON(w, r, 400, Obj{"ok": false, "msg": "本站要求先扫码核实账号后才能上架"})
 			return
 		}
@@ -1794,6 +1797,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string, g *lockGuard) {
 			}
 			if v, present := b["requireVerify"]; present {
 				s["requireVerify"] = jsTruthy(v)
+			}
+			if v, present := b["showVerify"]; present {
+				s["showVerify"] = jsTruthy(v)
 			}
 			if v, present := b["relinkApiKey"]; present {
 				if k := strings.TrimSpace(cleanStr(v, 200)); k != "" {
