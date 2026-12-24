@@ -2,6 +2,8 @@
 
 一个开箱即用的游戏账号租赁店铺系统。后端零第三方依赖，只需 Node.js 18+ 即可运行；前台支持浏览、筛选、自助上架，后台提供商品管理、待审审核、自定义字段、内容配置与异地备份。数据持久化到本地 JSON 文件，不依赖任何数据库服务。
 
+> **go-rewrite 分支** · 后端 Go 重写（main.go + webdav.go）：API、数据文件 `data/db.json`、scrypt 密码哈希与 Node 版完全兼容，前端 `public/` 一字未改并通过 go:embed 嵌入，单二进制部署。构建：`go build -trimpath -ldflags='-s -w' -o shop .`，运行：`PORT=3000 ./shop`（数据目录在二进制同目录 `data/`）。唯一外部依赖 `golang.org/x/crypto`（scrypt）。回归测试：`node test/check-go.js`（22 项安全断言 + Node 数据兼容）。Node 版 `server.js` 保留共存，二选一运行即可，数据可互换。
+>
 > **v1.4.0** · 安全修复：备份/快照/导出脱敏（不带管理员哈希与 WebDAV 密码）、联系电话永不下发前台、默认密码未改时服务端拒绝后台接口、反代真实 IP 限流（TRUST_PROXY）、WebDAV 跨源重定向不带凭据。
 >
 > v1.3.0 · 新增 WebDAV 异地备份与远程版本管理、卡片式字段编辑器、设置页分栏导航。
