@@ -858,3 +858,6 @@ input,select,textarea{transition:border-color .18s var(--ease),box-shadow .18s v
 .rich-content h1,.rich-content h2,.rich-content h3,.rich-content h4{font-size:16px;font-weight:700;margin:14px 0 8px;line-height:1.5}
 .rich-content p{margin-bottom:12px}
 @media (max-width:760px){.rich-content{padding:16px;font-size:14.5px}.modal-head{padding:18px 16px}}
+.rich-content *{font-size:inherit!important;font-weight:inherit!important;line-height:inherit!important}
+.rich-content strong,.rich-content b{font-weight:600!important}
+.rich-content h1,.rich-content h2,.rich-content h3,.rich-content h4{font-size:16px!important;font-weight:700!important}
