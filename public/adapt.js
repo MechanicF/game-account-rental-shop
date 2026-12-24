@@ -1017,7 +1017,7 @@
     var f=p.fields||{};
     var total=calcTotal(p);
     var offs=window.__freezeOffsets||{};
-    var cells='<div class="tcell t-id t-freeze" style="left:0"><div class="t-idwrap"><span class="t-num">'+escFn(p.id)+'</span><span class="t-name">'+escFn(maskDisplay(p.name))+'</span>'+(p.pinned?'<span class="tag-chip">📌 置顶</span>':'')+(p.highlight?'<span class="tag-chip tag-gold">⭐ 高亮</span>':'')+'</div></div>';
+    var cells='<div class="tcell t-id t-freeze" style="left:0"><div class="t-idwrap"><span class="t-num">'+escFn(p.id)+'</span><span class="t-name">'+escFn(maskDisplay(p.name))+'</span>'+(p.pinned?'<span class="tag-chip">📌 置顶</span>':'')+(p.highlight?'<span class="tag-chip tag-gold">⭐ 高亮</span>':'')+verifiedChip(p,'tag-chip')+'</div></div>';
     keys.forEach(function(k){
       var fd=FIELDS.filter(function(x){ return x.key===k; })[0];
       var v=f[k];
@@ -1077,6 +1077,12 @@
     if(id){ if(open){ delete openIds[id]; } else { openIds[id]=1; } }
   }
   window.toggleMcard=toggleMcard;
+  function verifiedChip(p,cls){
+    if(!p.verifiedAt) return '';
+    var d=new Date(p.verifiedAt);
+    var ds=(d.getMonth()+1)+'-'+d.getDate();
+    return '<span class="'+cls+'" title="扫码核实于 '+d.toLocaleString()+'">✅ 已核实 '+ds+'</span>';
+  }
   function mobileCardHTML(p){
     var f=p.fields||{};
     var isOpen=openIds[p.id]?true:false;
@@ -1089,6 +1095,7 @@
       +'<span class="m-name">'+escFn(maskDisplay(p.name))+'</span>'
       +(p.pinned?'<span class="tag-chip">📌 置顶</span>':'')
       +(p.highlight?'<span class="tag-chip tag-gold">⭐ 高亮</span>':'')
+      +verifiedChip(p,'tag-chip')
       +(total?'<span class="tag-chip tag-gold">'+escFn(total)+'</span>':'')
       +(rest.length?'<span class="m-arrow">'+(isOpen?'收起':'展开')+'</span>':'')
       +'</div>'
@@ -1136,6 +1143,7 @@
       +'<div class="pc-top"><span class="pc-num">'+escFn(p.id)+'</span><span class="pc-name">'+escFn(maskDisplay(p.name))+'</span>'
       +(p.pinned?'<span class="pc-chip pin">📌 置顶</span>':'')
       +(p.highlight?'<span class="pc-chip hl">⭐ 高亮</span>':'')
+      +verifiedChip(p,'pc-chip')
       +(total?'<span class="pc-chip gold">'+escFn(total)+'</span>':'')
       +'</div>'
       +'<div class="fc-grid">'+primary.map(fieldCell).join('')+'</div>'
@@ -1827,4 +1835,140 @@
   }
   addHook('settings', buildDfCard);
   buildDfCard();
+})();
+
+/* ===== Relink 扫码核实（仅后台商品表单；自助上架不接，防滥用积分） ===== */
+(function(){
+  if(window.__relinkReady){ return; }
+  window.__relinkReady = true;
+  var pollTimer=null, curSession=null;
+
+  function buildSettingsCard(){
+    var sec=document.getElementById('view-settings');
+    if(!sec || document.getElementById('relinkCard')){ fillKeyHint(); return; }
+    var card=document.createElement('div');
+    card.className='set-card'; card.id='relinkCard';
+    card.innerHTML='<h4>🔍 Relink 扫码核实</h4>'
+      +'<p style="color:#98a2b8;font-size:13px;margin:0 0 12px">填入 relink.wiki 的开发者 API Key 后，编辑商品时可扫码核实哈夫币/角色皮/刀皮并自动填表（每次核实约 6 积分，Free 档每日签到 20 积分）。Key 只存服务器，不下发前台、备份自动脱敏。</p>'
+      +'<div class="form-group"><label for="relinkKey">Relink API Key</label>'
+      +'<input id="relinkKey" type="password" autocomplete="off" placeholder="sk-…（留空保持原值）"></div>'
+      +'<button type="button" class="btn btn-primary" id="relinkKeySave">💾 保存 Key</button> '
+      +'<button type="button" class="btn ghost" id="relinkKeyClear">清除 Key</button>'
+      +'<p class="form-hint" id="relinkKeyHint"></p>';
+    sec.insertBefore(card, sec.lastElementChild);
+    document.getElementById('relinkKeySave').addEventListener('click', function(){
+      var v=document.getElementById('relinkKey').value.trim();
+      if(!v){ toast('请先粘贴 API Key'); return; }
+      api('/api/admin/settings',{method:'PUT',body:JSON.stringify({relinkApiKey:v})}).then(function(){
+        document.getElementById('relinkKey').value='';
+        toast('Relink API Key 已保存 ✅'); refreshState().then(fillKeyHint);
+      }).catch(function(e){ toast(e.message); });
+    });
+    document.getElementById('relinkKeyClear').addEventListener('click', function(){
+      if(!confirm('确定清除 Relink API Key？扫码核实将不可用。')) return;
+      api('/api/admin/settings',{method:'PUT',body:JSON.stringify({relinkApiKey:'',relinkApiKeyClear:true})}).then(function(){
+        toast('已清除'); refreshState().then(fillKeyHint);
+      }).catch(function(e){ toast(e.message); });
+    });
+    fillKeyHint();
+  }
+  function fillKeyHint(){
+    var el=document.getElementById('relinkKeyHint'); if(!el) return;
+    var has=typeof store!=='undefined'&&store.settings&&store.settings.hasRelinkApiKey;
+    el.textContent=has?'当前状态：已配置 Key ✅':'当前状态：未配置，扫码核实不可用';
+    var inp=document.getElementById('relinkKey');
+    if(inp) inp.placeholder=has?'已设置，留空保持原值':'sk-…';
+  }
+
+  function stopPoll(){ if(pollTimer){ clearInterval(pollTimer); pollTimer=null; } }
+  function closeModal(){
+    stopPoll(); curSession=null;
+    var m=document.getElementById('relinkModal'); if(m) m.remove();
+  }
+  function fmtCoins(n){
+    if(!n) return '';
+    var m=n/1000000;
+    return (m>=100?Math.round(m):(Math.round(m*10)/10))+'M';
+  }
+  function applyVerify(d){
+    var coinsEl=document.getElementById('f_coins');
+    if(coinsEl && d.coins){ coinsEl.value=fmtCoins(d.coins); }
+    var names=[];
+    (d.operatorSkins||[]).forEach(function(s){ names.push(s.name); });
+    (d.daggerSkins||[]).forEach(function(s){ names.push(s.name); });
+    var skinsEl=document.getElementById('f_skins');
+    if(skinsEl && names.length){ skinsEl.value=names.join('，'); }
+    var nameEl=document.getElementById('f_name');
+    if(nameEl && !nameEl.value.trim() && d.nickname){ nameEl.value=d.nickname; }
+    window.__formVerified={verifiedAt:d.verifiedAt,verifiedCoins:d.coins,verifiedLevel:d.level,verifiedRankpoint:d.rankpoint};
+    var note=document.getElementById('relinkFormNote');
+    if(note){
+      note.textContent='✅ 已核实（'+new Date(d.verifiedAt).toLocaleString()+'）：哈夫币 '+Number(d.coins||0).toLocaleString()
+        +'，等级 '+(d.level||'?')+'，段位分 '+(d.rankpoint||'?')
+        +'，角色皮 '+(d.operatorSkins||[]).length+' 个，刀皮 '+(d.daggerSkins||[]).length+' 把，枪皮共 '+(d.gunSkinTotal||0)+' 个'
+        +(d.banned?'，⚠️ 该账号显示封禁状态':'')+'。保存商品后前台显示「已核实」徽标。';
+    }
+    toast('扫码核实完成，已自动填表 ✅');
+  }
+  function startVerify(channel){
+    var body=document.getElementById('relinkModalBody');
+    body.innerHTML='<p>正在获取二维码…</p>';
+    api('/api/admin/relink/qr',{method:'POST',body:JSON.stringify({channel:channel})}).then(function(r){
+      curSession=r.sessionId;
+      var img=r.qrImage||r.qrUrl;
+      body.innerHTML='<img src="'+img+'" alt="扫码二维码" style="width:220px;height:220px;background:#fff;padding:8px;border-radius:8px">'
+        +'<p id="relinkStatus">请用'+(channel==='wechat'?'微信':'QQ')+'扫码（5 分钟内有效）</p>';
+      stopPoll();
+      pollTimer=setInterval(function(){
+        api('/api/admin/relink/status?sessionId='+encodeURIComponent(curSession),{method:'GET'}).then(function(s){
+          var el=document.getElementById('relinkStatus'); if(el) el.textContent=s.msg||s.status;
+          if(s.status==='done'){
+            stopPoll();
+            api('/api/admin/relink/verify',{method:'POST',body:JSON.stringify({sessionId:curSession})}).then(function(d){
+              closeModal(); applyVerify(d);
+            }).catch(function(e){
+              var el2=document.getElementById('relinkStatus'); if(el2) el2.textContent='核实失败：'+e.message;
+            });
+          } else if(s.status==='expired' || s.status==='error'){
+            stopPoll();
+          }
+        }).catch(function(){});
+      },2000);
+    }).catch(function(e){
+      body.innerHTML='<p>获取二维码失败：'+e.message+'</p>';
+    });
+  }
+  function openModal(){
+    closeModal();
+    var m=document.createElement('div');
+    m.id='relinkModal';
+    m.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center';
+    m.innerHTML='<div style="background:var(--card,#fff);color:var(--text,#111);border-radius:14px;padding:20px;max-width:340px;width:92%;text-align:center">'
+      +'<h3 style="margin:0 0 12px">🔍 扫码核实账号</h3>'
+      +'<div id="relinkModalBody"><p style="color:#98a2b8;font-size:13px">扫码后自动拉取哈夫币、角色皮、刀皮填入表单（约 6 积分）。体力/负重无接口，仍需手填。</p>'
+      +'<button type="button" class="btn btn-primary" id="relinkQQ">QQ 扫码</button> '
+      +'<button type="button" class="btn btn-primary" id="relinkWX">微信扫码</button></div>'
+      +'<div style="margin-top:14px"><button type="button" class="btn ghost" id="relinkClose">取消</button></div></div>';
+    document.body.appendChild(m);
+    document.getElementById('relinkQQ').addEventListener('click',function(){ startVerify('qq'); });
+    document.getElementById('relinkWX').addEventListener('click',function(){ startVerify('wechat'); });
+    document.getElementById('relinkClose').addEventListener('click',closeModal);
+    m.addEventListener('click',function(ev){ if(ev.target===m) closeModal(); });
+  }
+  function buildFormButton(){
+    var form=document.getElementById('productForm');
+    if(!form || document.getElementById('relinkVerifyBtn')){ return; }
+    var wrap=document.createElement('div');
+    wrap.className='form-group wide'; wrap.style.marginBottom='16px';
+    wrap.innerHTML='<button type="button" class="btn btn-primary" id="relinkVerifyBtn">🔍 扫码核实（哈夫币/角色皮/刀皮）</button>'
+      +'<p class="form-hint" id="relinkFormNote"></p>';
+    var title=document.getElementById('formTitle');
+    if(title && title.parentNode===form){ form.insertBefore(wrap, title.nextSibling); }
+    else { form.insertBefore(wrap, form.firstChild); }
+    document.getElementById('relinkVerifyBtn').addEventListener('click',openModal);
+  }
+  addHook('settings', buildSettingsCard);
+  addHook('formOpen', buildFormButton);
+  buildSettingsCard();
+  buildFormButton();
 })();

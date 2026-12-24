@@ -295,6 +295,7 @@ function renderAdmin(){
     if(total){ chips+='<span class="a-chip gold">'+esc(total)+'</span>'; }
     if(p.pinned){ chips+='<span class="a-chip gold">📌 置顶</span>'; }
     if(p.highlight){ chips+='<span class="a-chip gold">⭐ 高亮</span>'; }
+    if(p.verifiedAt){ chips+='<span class="a-chip gold">✅ 已核实</span>'; }
     return '<div class="admin-row'+(p.status==='off'?' off':'')+'">'
       +'<div class="a-info">'
       +  '<div class="a-title"><span class="a-num">'+esc(p.id)+'</span> '+esc(p.name)
@@ -366,6 +367,7 @@ function genFields(containerId, prefix){
 
 function openForm(p){
   pendEditId=null;
+  window.__formVerified=p?{verifiedAt:p.verifiedAt||0,verifiedCoins:p.verifiedCoins||0,verifiedLevel:p.verifiedLevel||0,verifiedRankpoint:p.verifiedRankpoint||0}:null;
   editId=p?p.id:null;
   formImage=p?(p.image||''):'';
   var t=$('formTitle'); if(t) t.textContent=p?('编辑商品 · 编号 '+p.id):'新增商品';
@@ -429,6 +431,7 @@ async function saveProduct(ev){
   }
   var on=$('f_status')?$('f_status').checked:true;
   var body={ name:nameVal, fields:fields, image:formImage, status:on?'on':'off', pinned:!!($('f_pinned')&&$('f_pinned').checked), highlight:!!($('f_highlight')&&$('f_highlight').checked) };
+  if(window.__formVerified){ body.verifiedAt=window.__formVerified.verifiedAt; body.verifiedCoins=window.__formVerified.verifiedCoins; body.verifiedLevel=window.__formVerified.verifiedLevel; body.verifiedRankpoint=window.__formVerified.verifiedRankpoint; }
   try{
     if(editId){
       await api('/api/admin/products/'+encodeURIComponent(editId),{method:'PUT',body:JSON.stringify(body)});
