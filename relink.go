@@ -2,7 +2,8 @@ package main
 
 // Relink（relink.wiki）扫码核实：店主在后台扫 QQ/微信二维码，拉取哈夫币/角色皮/刀皮自动填表。
 // 安全边界：API Key 只存 settings（脱敏导出剔除、不下发前台）；frameworkToken 只存服务端内存、
-// 5 分钟过期、用完即删，绝不给前端、不落盘、不记日志。自助上架不接，防滥用积分。
+// 5 分钟过期、用完即删，绝不给前端、不落盘、不记日志。公开接口按 IP 限流防刷积分；
+// 核实结果存服务端 session，自助上架提交时由服务端写入标记，防前端伪造。
 
 import (
 	"context"
@@ -82,6 +83,7 @@ type relinkSession struct {
 	token   string // frameworkToken，仅内存
 	channel string
 	exp     int64
+	result  Obj // 核实成功后的结果（服务端保管，防前端伪造已核实标记）
 }
 
 var (
@@ -120,6 +122,30 @@ func relinkDropSession(id string) {
 	relinkMu.Lock()
 	delete(relinkSessions, id)
 	relinkMu.Unlock()
+}
+
+// relinkStoreResult 核实成功后把结果存回 session 并延长有效期（供自助上架提交时绑定），token 立即清除
+func relinkStoreResult(id string, result Obj) {
+	relinkMu.Lock()
+	if s := relinkSessions[id]; s != nil {
+		s.result = result
+		s.token = ""
+		s.exp = nowMs() + 30*60*1000
+	}
+	relinkMu.Unlock()
+}
+
+// relinkTakeResult 取出并销毁 session 的核实结果（一次性）
+func relinkTakeResult(id string) Obj {
+	relinkMu.Lock()
+	defer relinkMu.Unlock()
+	relinkPruneLocked()
+	s := relinkSessions[id]
+	if s == nil || s.result == nil {
+		return nil
+	}
+	delete(relinkSessions, id)
+	return s.result
 }
 
 /* ---------------- 容错解析核实数据 ---------------- */

@@ -164,6 +164,13 @@ func jsNum(v any) float64 {
 	switch x := v.(type) {
 	case float64:
 		return x
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case json.Number:
+		f, _ := x.Float64()
+		return f
 	case string:
 		f, _ := strconv.ParseFloat(strings.TrimSpace(x), 64)
 		return f
@@ -1055,6 +1062,8 @@ func publicSettings() Obj {
 		"cs":            objOrNull(s["cs"]),
 		"popup":         objOrNull(s["popup"]),
 		"agreement":     objOrNull(s["agreement"]),
+		"relinkEnabled": strings.TrimSpace(jsStr(s["relinkApiKey"])) != "",
+		"requireVerify": jsTruthy(s["requireVerify"]),
 	}
 }
 func strOr(v any, d string) string {
@@ -1235,11 +1244,13 @@ func cleanRestoredPending(list any, fallback []any) []any {
 		if created == 0 {
 			created = float64(nowMs())
 		}
-		out = append(out, Obj{
+		np := Obj{
 			"id": cleanStr(x["id"], 40), "name": cleanStr(x["name"], 60),
 			"contact": cleanStr(x["contact"], 100), "fields": cleanFields(x["fields"]),
 			"image": cleanImage(x["image"]), "createdAt": created,
-		})
+		}
+		cleanVerified(np, x)
+		out = append(out, np)
 	}
 	return out
 }
@@ -1286,6 +1297,9 @@ func cleanRestoredSettings(cur, inc Obj) Obj {
 	}
 	if v, ok := inc["agreement"]; ok {
 		out["agreement"] = cleanAgreement(v)
+	}
+	if v, ok := inc["requireVerify"]; ok {
+		out["requireVerify"] = jsTruthy(v)
 	}
 	if v, ok := inc["webdav"]; ok {
 		prevW := asObj(cur["webdav"])
@@ -1389,6 +1403,148 @@ var (
 	reSpace      = regexp.MustCompile(`\s`)
 )
 
+
+/* ---------------- Relink 核实接口（后台/公开共用） ---------------- */
+
+var relinkLimits = map[string]*limitEntry{} // 公开核实限流：qr 10次/小时、verify 3次/小时（按 IP）
+
+func relinkLimited(ip, kind string, max int) bool {
+	now := nowMs()
+	k := ip + "|" + kind
+	e := relinkLimits[k]
+	if e == nil || e.reset < now {
+		if len(relinkLimits) >= limitMapCap {
+			pruneLimitMap(relinkLimits)
+		}
+		if len(relinkLimits) >= limitMapCap {
+			return true
+		}
+		e = &limitEntry{reset: now + 60*60*1000}
+		relinkLimits[k] = e
+	}
+	e.n++
+	return e.n > max
+}
+
+func relinkQR(w http.ResponseWriter, r *http.Request, g *lockGuard) {
+	b, ok := readJSONBody(r)
+	if !ok {
+		badJSON(w, r)
+		return
+	}
+	channel := jsStr(b["channel"])
+	if channel != "qq" && channel != "wechat" {
+		channel = "qq"
+	}
+	apiKey := strings.TrimSpace(jsStr(settings()["relinkApiKey"]))
+	if apiKey == "" {
+		sendJSON(w, r, 400, Obj{"ok": false, "msg": "店主尚未开启扫码核实"})
+		return
+	}
+	g.unlock() // 网络调用锁外执行
+	data, err := relinkGET(apiKey, "/api/v1/login/"+channel+"/qr", "")
+	g.lockWrite()
+	if err != nil {
+		sendJSON(w, r, 502, Obj{"ok": false, "msg": err.Error()})
+		return
+	}
+	token := firstStr(data, "frameworkToken", "framework_token", "token")
+	qr := firstStr(data, "qr_image", "qrImage", "qr_url", "qrUrl", "url")
+	if token == "" || qr == "" {
+		sendJSON(w, r, 502, Obj{"ok": false, "msg": "Relink 未返回二维码，请稍后重试"})
+		return
+	}
+	sid := relinkNewSession(token, channel)
+	out := Obj{"ok": true, "sessionId": sid, "channel": channel, "expireAt": float64(nowMs() + 5*60*1000)}
+	if strings.HasPrefix(qr, "http") {
+		out["qrUrl"] = qr
+	} else if strings.HasPrefix(qr, "data:") {
+		out["qrImage"] = qr
+	} else {
+		out["qrImage"] = "data:image/png;base64," + qr
+	}
+	sendJSON(w, r, 200, out)
+}
+
+func relinkStatus(w http.ResponseWriter, r *http.Request, g *lockGuard) {
+	sess := relinkGetSession(r.URL.Query().Get("sessionId"))
+	if sess == nil {
+		sendJSON(w, r, 200, Obj{"ok": true, "status": "expired", "msg": "二维码已过期，请重新扫码"})
+		return
+	}
+	if sess.result != nil {
+		sendJSON(w, r, 200, Obj{"ok": true, "status": "done", "msg": "核实已完成"})
+		return
+	}
+	apiKey := strings.TrimSpace(jsStr(settings()["relinkApiKey"]))
+	g.unlock()
+	data, err := relinkGET(apiKey, "/api/v1/login/"+sess.channel+"/status", sess.token)
+	g.lockWrite()
+	if err != nil {
+		sendJSON(w, r, 502, Obj{"ok": false, "msg": err.Error()})
+		return
+	}
+	st := firstStr(data, "status")
+	code := int(jsNum(data["code"]))
+	status, msg := "waiting", "等待扫码…"
+	switch {
+	case st == "done" || code == 0:
+		status, msg = "done", "扫码成功，正在拉取核实数据…"
+	case st == "scanned" || code == 2:
+		status, msg = "scanned", "已扫码，请在手机上确认"
+	case st == "expired":
+		status, msg = "expired", "二维码已过期，请重新扫码"
+	case st == "risk_control":
+		status, msg = "error", "触发风控，请稍后再试或换微信扫码"
+	}
+	sendJSON(w, r, 200, Obj{"ok": true, "status": status, "msg": msg})
+}
+
+func relinkVerify(w http.ResponseWriter, r *http.Request, g *lockGuard) {
+	b, ok := readJSONBody(r)
+	if !ok {
+		badJSON(w, r)
+		return
+	}
+	sid := jsStr(b["sessionId"])
+	sess := relinkGetSession(sid)
+	if sess == nil {
+		sendJSON(w, r, 400, Obj{"ok": false, "msg": "扫码会话已过期，请重新扫码"})
+		return
+	}
+	if sess.result != nil {
+		sendJSON(w, r, 400, Obj{"ok": false, "msg": "该会话已核实过，请勿重复提交"})
+		return
+	}
+	apiKey := strings.TrimSpace(jsStr(settings()["relinkApiKey"]))
+	if apiKey == "" {
+		sendJSON(w, r, 400, Obj{"ok": false, "msg": "店主尚未开启扫码核实"})
+		return
+	}
+	token := sess.token
+	g.unlock() // 两次网络调用（各 3 积分）锁外执行
+	assets, err1 := relinkGET(apiKey, "/api/v1/df/person/assets", token)
+	var info Obj
+	var err2 error
+	if err1 == nil {
+		info, err2 = relinkGET(apiKey, "/api/v1/df/person/personalinfo", token)
+	}
+	g.lockWrite()
+	if err1 != nil {
+		relinkDropSession(sid)
+		sendJSON(w, r, 502, Obj{"ok": false, "msg": err1.Error()})
+		return
+	}
+	if err2 != nil {
+		relinkDropSession(sid)
+		sendJSON(w, r, 502, Obj{"ok": false, "msg": err2.Error()})
+		return
+	}
+	result := parseRelinkVerify(assets, info)
+	relinkStoreResult(sid, result) // 结果存服务端 session，token 清除；上架提交时绑定
+	sendJSON(w, r, 200, result)
+}
+
 // apiRoute 调用时持有 mu（经 guard 跟踪）；WebDAV 网络调用/scrypt 处临时释放
 func apiRoute(w http.ResponseWriter, r *http.Request, p string, g *lockGuard) {
 	method := r.Method
@@ -1434,119 +1590,40 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string, g *lockGuard) {
 		return
 	}
 
-	/* ---- Relink 扫码核实（仅后台；frameworkToken 只存内存，见 relink.go） ---- */
-	if method == "POST" && p == "/api/admin/relink/qr" {
-		authRoute(w, r, func() {
-			b, ok := readJSONBody(r)
-			if !ok {
-				badJSON(w, r)
-				return
-			}
-			channel := jsStr(b["channel"])
-			if channel != "qq" && channel != "wechat" {
-				channel = "qq"
-			}
-			apiKey := strings.TrimSpace(jsStr(settings()["relinkApiKey"]))
-			if apiKey == "" {
-				sendJSON(w, r, 400, Obj{"ok": false, "msg": "未配置 Relink API Key，请先到后台设置页填写"})
-				return
-			}
-			g.unlock() // 网络调用锁外执行
-			data, err := relinkGET(apiKey, "/api/v1/login/"+channel+"/qr", "")
-			g.lockWrite()
-			if err != nil {
-				sendJSON(w, r, 502, Obj{"ok": false, "msg": err.Error()})
-				return
-			}
-			token := firstStr(data, "frameworkToken", "framework_token")
-			qr := firstStr(data, "qr_image", "qrImage", "qr_url", "qrUrl", "url")
-			if token == "" || qr == "" {
-				sendJSON(w, r, 502, Obj{"ok": false, "msg": "Relink 未返回二维码，请稍后重试"})
-				return
-			}
-			sid := relinkNewSession(token, channel)
-			out := Obj{"ok": true, "sessionId": sid, "channel": channel, "expireAt": float64(nowMs() + 5*60*1000)}
-			if strings.HasPrefix(qr, "http") {
-				out["qrUrl"] = qr
-			} else if strings.HasPrefix(qr, "data:") {
-				out["qrImage"] = qr
-			} else {
-				out["qrImage"] = "data:image/png;base64," + qr
-			}
-			sendJSON(w, r, 200, out)
-		})
+	/* ---- Relink 扫码核实（后台 + 自助上架公开接口；frameworkToken 只存内存，见 relink.go） ---- */
+	if method == "POST" && (p == "/api/admin/relink/qr" || p == "/api/relink/qr") {
+		if p == "/api/relink/qr" && relinkLimited(clientIP(r), "qr", 10) {
+			sendJSON(w, r, 429, Obj{"ok": false, "msg": "扫码请求太频繁，请稍后再试"})
+			return
+		}
+		run := func() { relinkQR(w, r, g) }
+		if strings.HasPrefix(p, "/api/admin/") {
+			authRoute(w, r, run)
+		} else {
+			run()
+		}
 		return
 	}
-	if method == "GET" && p == "/api/admin/relink/status" {
-		authRoute(w, r, func() {
-			sess := relinkGetSession(r.URL.Query().Get("sessionId"))
-			if sess == nil {
-				sendJSON(w, r, 200, Obj{"ok": true, "status": "expired", "msg": "二维码已过期，请重新扫码"})
-				return
-			}
-			apiKey := strings.TrimSpace(jsStr(settings()["relinkApiKey"]))
-			g.unlock()
-			data, err := relinkGET(apiKey, "/api/v1/login/"+sess.channel+"/status", sess.token)
-			g.lockWrite()
-			if err != nil {
-				sendJSON(w, r, 502, Obj{"ok": false, "msg": err.Error()})
-				return
-			}
-			st := firstStr(data, "status")
-			code := int(jsNum(data["code"]))
-			status, msg := "waiting", "等待扫码…"
-			switch {
-			case st == "done" || code == 0:
-				status, msg = "done", "扫码成功，正在拉取核实数据…"
-			case st == "scanned" || code == 2:
-				status, msg = "scanned", "已扫码，请在手机上确认"
-			case st == "expired":
-				status, msg = "expired", "二维码已过期，请重新扫码"
-			case st == "risk_control":
-				status, msg = "error", "触发风控，请稍后再试或换微信扫码"
-			}
-			sendJSON(w, r, 200, Obj{"ok": true, "status": status, "msg": msg})
-		})
+	if method == "GET" && (p == "/api/admin/relink/status" || p == "/api/relink/status") {
+		run := func() { relinkStatus(w, r, g) }
+		if strings.HasPrefix(p, "/api/admin/") {
+			authRoute(w, r, run)
+		} else {
+			run()
+		}
 		return
 	}
-	if method == "POST" && p == "/api/admin/relink/verify" {
-		authRoute(w, r, func() {
-			b, ok := readJSONBody(r)
-			if !ok {
-				badJSON(w, r)
-				return
-			}
-			sid := jsStr(b["sessionId"])
-			sess := relinkGetSession(sid)
-			if sess == nil {
-				sendJSON(w, r, 400, Obj{"ok": false, "msg": "扫码会话已过期，请重新扫码"})
-				return
-			}
-			apiKey := strings.TrimSpace(jsStr(settings()["relinkApiKey"]))
-			if apiKey == "" {
-				sendJSON(w, r, 400, Obj{"ok": false, "msg": "未配置 Relink API Key，请先到后台设置页填写"})
-				return
-			}
-			token := sess.token
-			g.unlock() // 两次网络调用（各 3 积分）锁外执行
-			assets, err1 := relinkGET(apiKey, "/api/v1/df/person/assets", token)
-			var info Obj
-			var err2 error
-			if err1 == nil {
-				info, err2 = relinkGET(apiKey, "/api/v1/df/person/personalinfo", token)
-			}
-			g.lockWrite()
-			relinkDropSession(sid) // token 用完即删，无论成败
-			if err1 != nil {
-				sendJSON(w, r, 502, Obj{"ok": false, "msg": err1.Error()})
-				return
-			}
-			if err2 != nil {
-				sendJSON(w, r, 502, Obj{"ok": false, "msg": err2.Error()})
-				return
-			}
-			sendJSON(w, r, 200, parseRelinkVerify(assets, info))
-		})
+	if method == "POST" && (p == "/api/admin/relink/verify" || p == "/api/relink/verify") {
+		if p == "/api/relink/verify" && relinkLimited(clientIP(r), "verify", 3) {
+			sendJSON(w, r, 429, Obj{"ok": false, "msg": "核实次数已达上限，请稍后再试"})
+			return
+		}
+		run := func() { relinkVerify(w, r, g) }
+		if strings.HasPrefix(p, "/api/admin/") {
+			authRoute(w, r, run)
+		} else {
+			run()
+		}
 		return
 	}
 
@@ -1571,13 +1648,29 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string, g *lockGuard) {
 			sendJSON(w, r, 400, Obj{"ok": false, "msg": "请填写联系方式"})
 			return
 		}
+		// 核实标记只认服务端 session 结果，前端传的 verified* 一律忽略（防伪造徽标）
+		var verified Obj
+		if sid := jsStr(b["relinkSessionId"]); sid != "" {
+			verified = relinkTakeResult(sid)
+		}
+		if jsTruthy(settings()["requireVerify"]) && verified == nil {
+			sendJSON(w, r, 400, Obj{"ok": false, "msg": "本站要求先扫码核实账号后才能上架"})
+			return
+		}
 		idBytes := make([]byte, 6)
 		_, _ = rand.Read(idBytes)
-		db["pending"] = append([]any{Obj{
+		pend := Obj{
 			"id": hex.EncodeToString(idBytes), "name": name, "contact": contact,
 			"fields": cleanFields(b["fields"]), "image": cleanImage(b["image"]),
 			"createdAt": float64(nowMs()),
-		}}, pendingList()...)
+		}
+		if verified != nil {
+			cleanVerified(pend, Obj{
+				"verifiedAt": verified["verifiedAt"], "verifiedCoins": verified["coins"],
+				"verifiedLevel": verified["level"], "verifiedRankpoint": verified["rankpoint"],
+			})
+		}
+		db["pending"] = append([]any{pend}, pendingList()...)
 		if !saveOr500(w, r) {
 			return
 		}
@@ -1675,6 +1768,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string, g *lockGuard) {
 			}
 			if v, present := b["agreement"]; present {
 				s["agreement"] = cleanAgreement(v)
+			}
+			if v, present := b["requireVerify"]; present {
+				s["requireVerify"] = jsTruthy(v)
 			}
 			if v, present := b["relinkApiKey"]; present {
 				if k := strings.TrimSpace(cleanStr(v, 200)); k != "" {
@@ -1976,6 +2072,7 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string, g *lockGuard) {
 					"id": nextProductID(), "name": it["name"], "fields": fields,
 					"image": img, "status": "on", "createdAt": float64(nowMs()),
 				}
+				cleanVerified(prod, it) // 待审的服务端核实标记随批准带到商品
 				db["products"] = append([]any{prod}, products()...)
 				fmt.Println("[shop] 审核通过并上架:", jsStr(it["name"]), "编号", prod["id"])
 			}
@@ -2219,7 +2316,8 @@ func injectBoot(html string) string {
 		prods = append(prods, Obj{
 			"id": p["id"], "name": p["name"], "fields": p["fields"],
 			"status": p["status"], "total": p["total"],
-			"pinned": p["pinned"], "highlight": p["highlight"],
+			"pinned": p["pinned"], "highlight": p["highlight"], "image": p["image"],
+			"verifiedAt": p["verifiedAt"], "verifiedCoins": p["verifiedCoins"],
 		})
 	}
 	payload := strings.ReplaceAll(
@@ -2300,7 +2398,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	// 读请求走读锁并行处理；写请求及需临时释放锁做 WebDAV 网络调用的接口走写锁
 	g := &lockGuard{}
-	if (r.Method == "GET" || r.Method == "HEAD") && p != "/api/admin/webdav/backups" && p != "/api/admin/relink/status" {
+	if (r.Method == "GET" || r.Method == "HEAD") && p != "/api/admin/webdav/backups" && p != "/api/admin/relink/status" && p != "/api/relink/status" {
 		mu.RLock()
 		g.held, g.read = true, true
 	} else {
