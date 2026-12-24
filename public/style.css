@@ -850,3 +850,9 @@ input,select,textarea{transition:border-color .18s var(--ease),box-shadow .18s v
 @media (max-width:760px){.pop-skip{margin:0 16px 14px}}
 
 .modal-back{overscroll-behavior:contain}
+/* 移动端滚动闪烁：关毛玻璃，改实底 */
+@media (max-width:760px){
+  .site-header{background:#fff;-webkit-backdrop-filter:none;backdrop-filter:none}
+  .toolbar{background:#eef1f5;-webkit-backdrop-filter:none;backdrop-filter:none}
+  .modal-back{-webkit-backdrop-filter:none;backdrop-filter:none}
+}
