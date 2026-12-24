@@ -95,13 +95,19 @@ function sanitizeHTML(html) {
 
 /* ---------------- 弹窗 ---------------- */
 function openModal(html, opts) {
+  document.documentElement.style.overflow = 'hidden';
+  document.body.style.overflow = 'hidden';
   const root = $('modalRoot');
   root.innerHTML = '<div class="modal-back" id="modalBack"><div class="modal-card' + ((opts && opts.wide) ? ' wide' : '') + '" role="dialog" aria-modal="true">' + html + '</div></div>';
   const back = $('modalBack');
   back.addEventListener('click', e => { if (e.target === back && !(opts && opts.lock)) closeModal(); });
   return back.querySelector('.modal-card');
 }
-function closeModal() { $('modalRoot').innerHTML = ''; }
+function closeModal() {
+  $('modalRoot').innerHTML = '';
+  document.documentElement.style.overflow = '';
+  document.body.style.overflow = '';
+}
 const modalHead = title => '<div class="modal-head"><h3>' + esc(title) + '</h3><button type="button" class="modal-close" data-close aria-label="关闭">✕</button></div>';
 document.addEventListener('click', e => { if (e.target.closest('[data-close]')) closeModal(); });
 
