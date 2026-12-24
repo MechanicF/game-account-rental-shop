@@ -306,7 +306,7 @@ function initSkinPicker(box) {
     optsEl.innerHTML = items.length
       ? items.map(it => '<button type="button" class="skin-opt-chip' + (vals.includes(it.name) ? ' on' : '')
           + '" data-toggle="' + esc(it.name) + '">' + esc(it.name)
-          + (it.rare ? '<span class="skin-rare">' + esc(it.rare) + '</span>' : '') + '</button>').join('')
+          + '</button>').join('')
       : '<span class="skin-opt-empty">图鉴中无匹配，可在下方输入名称回车追加</span>';
   }
   box._renderSkinSelected = render;
