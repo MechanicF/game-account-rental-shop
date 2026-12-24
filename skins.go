@@ -87,11 +87,28 @@ func fetchSkinsCatalog(apiKey string) (Obj, error) {
 			return jsStr(asObj(a[i])["name"]) < jsStr(asObj(a[j])["name"])
 		})
 	}
+	// 合并现有图鉴（种子补全/手输扩充只增不减，Relink 图鉴不全不能冲掉）
+	merge := func(dst []any, key string) []any {
+		seen := map[string]bool{}
+		for _, it := range dst {
+			seen[jsStr(asObj(it)["name"])] = true
+		}
+		for _, it := range asArr(skinsData()[key]) {
+			n := jsStr(asObj(it)["name"])
+			if n != "" && n != "战术匕首" && !seen[n] {
+				dst = append(dst, it)
+				seen[n] = true
+			}
+		}
+		return dst
+	}
+	red = merge(red, "redSkins")
+	dagger = merge(dagger, "daggerSkins")
 	sortSkins(red)
 	sortSkins(dagger)
 	cat := Obj{
 		"updatedAt":   time.Now().Format(time.RFC3339),
-		"source":      "Relink 藏品/皮肤图鉴 /api/v1/df/object/collection",
+		"source":      "Relink 藏品/皮肤图鉴 + 本地种子合并（只增不减）",
 		"redSkins":    red,
 		"daggerSkins": dagger,
 	}
