@@ -815,3 +815,39 @@ input[type="checkbox"],input[type="radio"]{accent-color:var(--accent);width:16px
 .skin-opt-chip.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
 .skin-opt-chip.on .skin-rare{color:rgba(255,255,255,.75)}
 .skin-sel-label{color:var(--muted);font-size:13px;font-weight:600;align-self:center}
+
+/* ---------- 动效优化 ---------- */
+:root{--ease:cubic-bezier(.22,.61,.36,1);--ease-spring:cubic-bezier(.34,1.4,.64,1)}
+.btn{transition:background .18s var(--ease),border-color .18s var(--ease),color .18s var(--ease),box-shadow .18s var(--ease),transform .12s var(--ease)}
+.btn:active{transform:translateY(1px) scale(.985)}
+.btn-primary:hover{box-shadow:0 4px 14px rgba(37,99,235,.28)}
+.card{transition:box-shadow .25s var(--ease),transform .25s var(--ease),border-color .25s var(--ease);animation:card-in .45s var(--ease) both}
+.card:hover{transform:translateY(-3px)}
+@keyframes card-in{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+.pc-col .card:nth-child(2){animation-delay:.05s}
+.pc-col .card:nth-child(3){animation-delay:.1s}
+.pc-col .card:nth-child(4){animation-delay:.15s}
+.pc-col .card:nth-child(5){animation-delay:.2s}
+.pc-col .card:nth-child(n+6){animation-delay:.25s}
+.hero{animation:card-in .5s var(--ease) both}
+.toolbar{animation:card-in .5s .06s var(--ease) both}
+.fchip,.sort-chip,.mchip,.skin-chip,.skin-opt-chip{transition:background .16s var(--ease),border-color .16s var(--ease),color .16s var(--ease),transform .12s var(--ease)}
+.fchip:active,.sort-chip:active,.mchip:active,.skin-opt-chip:active{transform:scale(.96)}
+.mchip:has(input:checked),.skin-opt-chip.on{animation:chip-pop .25s var(--ease-spring)}
+@keyframes chip-pop{0%{transform:scale(.92)}60%{transform:scale(1.05)}100%{transform:scale(1)}}
+.modal-back{animation:back-in .2s var(--ease) both}
+@keyframes back-in{from{opacity:0}to{opacity:1}}
+.modal-card{animation:modal-in .28s var(--ease-spring) both}
+@keyframes modal-in{from{opacity:0;transform:translateY(16px) scale(.97)}to{opacity:1;transform:none}}
+#toast{transition:opacity .25s var(--ease),transform .3s var(--ease-spring)}
+@keyframes toast-in{from{opacity:0;transform:translate(-50%,12px)}to{opacity:1;transform:translate(-50%,0)}}
+input,select,textarea{transition:border-color .18s var(--ease),box-shadow .18s var(--ease)}
+.tab,.set-nav-btn,.vs-btn{transition:color .18s var(--ease),border-color .18s var(--ease),background .18s var(--ease)}
+.switch .slider,.switch .slider::before{transition:background .22s var(--ease),transform .22s var(--ease-spring)}
+.cs-btn{transition:background .18s var(--ease),transform .18s var(--ease-spring)}
+.cs-btn:hover{transform:scale(1.07)}
+.cs-btn:active{transform:scale(.96)}
+.admin-row,.set-card{animation:card-in .4s var(--ease) both}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-delay:0ms!important;transition-duration:.01ms!important}
+}

@@ -1900,7 +1900,6 @@ function bindEvents() {
     localStorage.setItem('shop_view_mode', view.mode);
     renderFrontend();
   });
-  $('applyBtn').addEventListener('click', openApply);
   $('applyBtnTop').addEventListener('click', openApply);
   $('adminBack').addEventListener('click', hideAdmin);
   let resizeT = null;
