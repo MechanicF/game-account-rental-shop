@@ -807,3 +807,11 @@ input[type="checkbox"],input[type="radio"]{accent-color:var(--accent);width:16px
 .skin-opt:hover{background:var(--accent-soft)}
 .skin-rare{color:var(--faint);font-size:12px;flex:none}
 .skin-opt-empty{padding:10px;color:var(--faint);font-size:13px}
+.skin-options{display:flex;flex-wrap:wrap;gap:8px}
+.skin-opt-chip{display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:999px;cursor:pointer;
+  background:var(--surface);border:1px solid var(--line-strong);font:inherit;font-size:14px;color:var(--text);
+  transition:border-color .15s,background .15s,color .15s}
+.skin-opt-chip:hover{border-color:var(--accent);color:var(--accent)}
+.skin-opt-chip.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.skin-opt-chip.on .skin-rare{color:rgba(255,255,255,.75)}
+.skin-sel-label{color:var(--muted);font-size:13px;font-weight:600;align-self:center}

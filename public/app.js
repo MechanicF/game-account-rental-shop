@@ -177,8 +177,8 @@ function genFields(containerId, prefix) {
       ctrl = '<input type="hidden" id="' + fid + '">'
         + '<div class="skin-picker" data-skin-picker="' + fid + '" data-catalog="' + esc(fd.catalog || fd.key) + '">'
         +   '<div class="skin-selected"></div>'
-        +   '<div class="skin-search-wrap"><input type="text" class="skin-search" placeholder="搜索图鉴添加，或输入名称后回车手动追加" autocomplete="off">'
-        +   '<div class="skin-dropdown" hidden></div></div></div>';
+        +   '<div class="skin-options"></div>'
+        +   '<input type="text" class="skin-search" placeholder="搜索过滤；图鉴外名称输入后回车追加" autocomplete="off"></div>';
     } else if (fd.multi) {
       ctrl = '<input type="hidden" id="' + fid + '"><div class="multi-chips" data-multi="' + fid + '">'
         + fd.options.map(o => '<label class="mchip"><input type="checkbox" value="' + esc(o) + '">' + esc(o) + '</label>').join('') + '</div>';
@@ -273,7 +273,7 @@ function validateRequired(fields, skipAdminOnly) {
   return true;
 }
 
-/* 皮肤图鉴（Relink 藏品/皮肤列表，/api/skins）+ 多选控件 */
+/* 皮肤图鉴（/api/skins）+ 点选式多选控件：chips 点选/取消，搜索过滤，手输追加 */
 let skinsCatalog = null, skinsCatalogPromise = null;
 function loadSkinsCatalog() {
   if (skinsCatalog) return Promise.resolve(skinsCatalog);
@@ -287,56 +287,50 @@ function loadSkinsCatalog() {
 function initSkinPicker(box) {
   const hid = $(box.dataset.skinPicker);
   const selEl = box.querySelector('.skin-selected');
+  const optsEl = box.querySelector('.skin-options');
   const input = box.querySelector('.skin-search');
-  const drop = box.querySelector('.skin-dropdown');
   const group = box.dataset.catalog;
+  let catalog = [];
   const getVals = () => splitWords(hid.value);
-  const setVals = vals => { hid.value = [...new Set(vals)].join('，'); renderSelected(); };
-  function renderSelected() {
+  const setVals = vals => { hid.value = [...new Set(vals)].join('，'); render(); };
+  function render() {
     const vals = getVals();
-    selEl.innerHTML = vals.map(v =>
-      '<span class="skin-chip' + (group === 'redSkins' ? ' red' : ' gold') + '">' + esc(v)
-      + '<button type="button" class="skin-chip-x" data-remove="' + esc(v) + '" aria-label="移除">✕</button></span>').join('');
+    selEl.innerHTML = vals.length
+      ? '<span class="skin-sel-label">已选 ' + vals.length + '：</span>' + vals.map(v =>
+          '<span class="skin-chip' + (group === 'redSkins' ? ' red' : ' gold') + '">' + esc(v)
+          + '<button type="button" class="skin-chip-x" data-remove="' + esc(v) + '" aria-label="移除">✕</button></span>').join('')
+      : '';
     selEl.hidden = !vals.length;
+    const q = input.value.trim().toLowerCase();
+    const items = catalog.filter(it => !q || it.name.toLowerCase().includes(q));
+    optsEl.innerHTML = items.length
+      ? items.map(it => '<button type="button" class="skin-opt-chip' + (vals.includes(it.name) ? ' on' : '')
+          + '" data-toggle="' + esc(it.name) + '">' + esc(it.name)
+          + (it.rare ? '<span class="skin-rare">' + esc(it.rare) + '</span>' : '') + '</button>').join('')
+      : '<span class="skin-opt-empty">图鉴中无匹配，可在下方输入名称回车追加</span>';
   }
-  box._renderSkinSelected = renderSelected;
+  box._renderSkinSelected = render;
   selEl.addEventListener('click', e => {
     const btn = e.target.closest('[data-remove]');
     if (btn) setVals(getVals().filter(v => v !== btn.dataset.remove));
   });
-  async function showDrop() {
-    const cat = await loadSkinsCatalog();
-    const q = input.value.trim().toLowerCase();
-    const vals = getVals();
-    const items = (cat[group] || []).filter(it =>
-      !vals.includes(it.name) && (!q || it.name.toLowerCase().includes(q)));
-    drop.innerHTML = items.length
-      ? items.map(it => '<button type="button" class="skin-opt" data-add="' + esc(it.name) + '">'
-          + '<span>' + esc(it.name) + '</span>'
-          + (it.rare ? '<span class="skin-rare">' + esc(it.rare) + '</span>' : '') + '</button>').join('')
-      : '<div class="skin-opt-empty">图鉴中无匹配，输入名称后回车可手动追加</div>';
-    drop.hidden = false;
-  }
-  input.addEventListener('focus', showDrop);
-  input.addEventListener('input', showDrop);
+  optsEl.addEventListener('click', e => {
+    const btn = e.target.closest('[data-toggle]');
+    if (!btn) return;
+    const v = btn.dataset.toggle, vals = getVals();
+    setVals(vals.includes(v) ? vals.filter(x => x !== v) : vals.concat([v]));
+  });
+  input.addEventListener('input', render);
   input.addEventListener('keydown', e => {
     if (e.key === 'Enter') {
       e.preventDefault();
       const v = input.value.trim(); if (!v) return;
       setVals(getVals().concat(splitWords(v)));
-      input.value = ''; showDrop();
-    } else if (e.key === 'Escape') drop.hidden = true;
+      input.value = ''; render();
+    }
   });
-  drop.addEventListener('mousedown', e => {
-    const btn = e.target.closest('[data-add]');
-    if (!btn) return;
-    e.preventDefault();
-    setVals(getVals().concat([btn.dataset.add]));
-    input.value = ''; showDrop(); input.focus();
-  });
-  input.addEventListener('blur', () => setTimeout(() => { drop.hidden = true; }, 150));
-  renderSelected();
-  loadSkinsCatalog();
+  render();
+  loadSkinsCatalog().then(cat => { catalog = cat[group] || []; render(); });
 }
 
 /* 图片读取压缩（前后台共用） */
