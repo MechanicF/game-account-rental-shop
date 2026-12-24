@@ -401,32 +401,73 @@ function fieldGridHTML(p, list) {
     + '<span class="fld-v">' + fieldValueHTML(fd, f[fd.key]) + '</span></div>'
   ).join('') + '</div>';
 }
+const CORE_DEFS = [
+  { keys:['coins'], match:fd => /哈夫币/.test(fd.label + fd.short) && !/比例/.test(fd.label + fd.short) },
+  { keys:['rent'], match:fd => /租期/.test(fd.label + fd.short) },
+  { keys:['rank'], match:fd => /段位/.test(fd.label + fd.short) },
+];
+function coreValue(fd, v) {
+  const t = String(v).trim();
+  if (fd.key === 'coins' && /^\d+(\.\d+)?$/.test(t)) return t + 'M';
+  if (fd.key === 'rent' && /^\d+(\.\d+)?$/.test(t)) return t + '天';
+  return t;
+}
 function cardHTML(p) {
   const f = p.fields || {};
   const filled = orderedFilled(p);
   const primary = filled.slice(0, 9), rest = filled.slice(9);
   const open = view.openIds.has(p.id);
-  const media = p.image
-    ? '<div class="card-media"><img src="' + esc(p.image) + '" alt="' + esc(p.name) + '" loading="lazy">'
+  const capsule = [f.region ? f.region + '区' : '', f.level ? 'Lv.' + f.level : ''].filter(Boolean).join(' · ');
+  const storeName = (store.settings && store.settings.storeName) || 'DELTA FORCE · 账号橱窗';
+  const head = p.image
+    ? '<div class="card-head has-img"><img src="' + esc(p.image) + '" alt="' + esc(p.name) + '" loading="lazy">'
       + '<span class="badge-id">编号 ' + esc(p.id) + '</span>'
-      + (f.region ? '<span class="badge-region">' + esc(f.region) + '区</span>' : '') + '</div>'
-    : '';
-  return '<article class="card' + (p.highlight ? ' highlight' : '') + '">' + media
+      + (capsule ? '<span class="badge-region">' + esc(capsule) + '</span>' : '')
+      + '<span class="card-head-name">' + esc(maskName(p.name)) + '</span></div>'
+    : '<div class="card-head ph">'
+      + '<span class="card-head-eyebrow">' + esc(storeName) + '</span>'
+      + (capsule ? '<span class="card-head-capsule">' + esc(capsule) + '</span>' : '')
+      + '<span class="card-head-id">编号 ' + esc(p.id) + '</span>'
+      + '<span class="card-head-name">' + esc(maskName(p.name)) + '</span></div>';
+  const flags = (p.pinned ? '<span class="chip gold">置顶</span>' : '')
+    + (p.highlight ? '<span class="chip gold">高亮</span>' : '')
+    + (p.total ? '<span class="chip accent">合计 ' + esc(p.total) + '</span>' : '');
+  // 核心三项：按 key/label 匹配哈夫币/租期/段位，不足用 primary 补位；一个都匹配不到退化旧网格
+  const core = [];
+  CORE_DEFS.forEach(def => {
+    const fd = primary.find(x => !core.includes(x) && (def.keys.includes(x.key) || def.match(x)));
+    if (fd) core.push(fd);
+  });
+  let bodyFields;
+  if (!core.length) {
+    bodyFields = fieldGridHTML(p, primary);
+  } else {
+    primary.forEach(fd => { if (core.length < 3 && !core.includes(fd) && fd.key !== 'level' && fd.key !== 'region' && !fd.multi && !fd.textarea) core.push(fd); });
+    const coreHTML = '<div class="core-grid">' + core.map((fd, i) =>
+      '<div class="core-cell' + (i === 2 ? ' warm' : '') + '" title="' + esc(fullLabel(fd)) + '">'
+      + '<span class="core-v">' + esc(coreValue(fd, f[fd.key])) + '</span>'
+      + '<span class="core-k">' + esc(fd.short) + '</span></div>').join('') + '</div>';
+    const secondary = primary.filter(fd => !core.includes(fd) && fd.key !== 'level' && fd.key !== 'region');
+    const chipFields = secondary.filter(fd => !fd.textarea);
+    const gridFields = secondary.filter(fd => fd.textarea);
+    const chipsHTML = chipFields.length ? '<div class="tag-row">' + chipFields.map(fd => {
+      if (fd.multi) {
+        const cls = (fd.key === 'redSkins' || /红皮/.test(fd.label)) ? ' red' : (fd.key === 'daggerSkins' || /刀皮/.test(fd.label)) ? ' gold' : '';
+        return splitWords(f[fd.key]).map(w => '<span class="tag-chip' + cls + '">' + esc(fd.short) + ' ' + esc(w) + '</span>').join('');
+      }
+      return '<span class="tag-chip">' + esc(fd.short) + ' ' + esc(f[fd.key]) + '</span>';
+    }).join('') + '</div>' : '';
+    bodyFields = coreHTML + chipsHTML + (gridFields.length ? fieldGridHTML(p, gridFields) : '');
+  }
+  return '<article class="card' + (p.highlight ? ' highlight' : '') + '">' + head
     + '<div class="card-body">'
-    +   '<div class="card-top"><div class="card-name"><span>' + esc(maskName(p.name)) + '</span>'
-    +     (f.level ? '<span class="lv-chip">Lv.' + esc(f.level) + '</span>' : '') + '</div>'
-    +     (p.pinned ? '<span class="chip gold">置顶</span>' : '')
-    +     (p.highlight ? '<span class="chip gold">高亮</span>' : '')
-    +     (p.total ? '<span class="chip accent">合计 ' + esc(p.total) + '</span>' : '')
-    +     (!p.image ? '<span class="chip">编号 ' + esc(p.id) + '</span>' : '')
-    +     (!p.image && f.region ? '<span class="chip gold">' + esc(f.region) + '区</span>' : '')
-    +   '</div>'
-    +   fieldGridHTML(p, primary)
+    +   (flags ? '<div class="card-flags">' + flags + '</div>' : '')
+    +   bodyFields
     +   (rest.length ? '<div class="card-detail' + (open ? ' open' : '') + '">' + fieldGridHTML(p, rest) + '</div>' : '')
     +   '<div class="card-btns">'
-    +     '<button type="button" class="btn btn-primary" data-copy-id="' + esc(p.id) + '">复制编号</button>'
-    +     '<button type="button" class="btn btn-outline" data-copy-all="' + esc(p.id) + '">复制全部信息</button>'
-    +     (rest.length ? '<button type="button" class="btn btn-ghost btn-detail" data-toggle-detail="' + esc(p.id) + '">' + (open ? '收起' : '详情') + '</button>' : '')
+    +     '<button type="button" class="btn btn-primary btn-copy-all" data-copy-all="' + esc(p.id) + '">复制全部信息</button>'
+    +     '<button type="button" class="btn btn-outline btn-copy-id" data-copy-id="' + esc(p.id) + '">编号</button>'
+    +     (rest.length ? '<button type="button" class="btn btn-outline btn-detail-arrow" data-toggle-detail="' + esc(p.id) + '" aria-label="' + (open ? '收起详情' : '展开详情') + '" title="' + (open ? '收起详情' : '展开详情') + '">' + (open ? '⌃' : '⌄') + '</button>' : '')
     +   '</div>'
     + '</div></article>';
 }
@@ -664,7 +705,7 @@ document.addEventListener('click', e => {
     opening ? view.openIds.add(id) : view.openIds.delete(id);
     const card = td.closest('.card');
     const detail = card && card.querySelector('.card-detail');
-    if (detail) { detail.classList.toggle('open', opening); td.textContent = opening ? '收起' : '详情'; }
+    if (detail) { detail.classList.toggle('open', opening); td.textContent = td.classList.contains('btn-detail-arrow') ? (opening ? '⌃' : '⌄') : (opening ? '收起' : '详情'); td.setAttribute('aria-label', opening ? '收起详情' : '展开详情'); }
     else renderFrontend();
     return;
   }
