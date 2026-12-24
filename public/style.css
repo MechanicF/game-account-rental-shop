@@ -851,3 +851,10 @@ input,select,textarea{transition:border-color .18s var(--ease),box-shadow .18s v
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-delay:0ms!important;transition-duration:.01ms!important}
 }
+
+/* 协议/公告富文本排版（旧内容常整段加粗/大标题，统一收敛） */
+.rich-content{font-size:15px;font-weight:400;line-height:1.8;color:var(--text)}
+.rich-content strong,.rich-content b{font-weight:600}
+.rich-content h1,.rich-content h2,.rich-content h3,.rich-content h4{font-size:16px;font-weight:700;margin:14px 0 8px;line-height:1.5}
+.rich-content p{margin-bottom:12px}
+@media (max-width:760px){.rich-content{padding:16px;font-size:14.5px}.modal-head{padding:18px 16px}}
