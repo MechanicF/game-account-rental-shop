@@ -658,8 +658,13 @@ document.addEventListener('click', e => {
   const td = e.target.closest('[data-toggle-detail]');
   if (td) {
     const id = td.dataset.toggleDetail;
-    view.openIds.has(id) ? view.openIds.delete(id) : view.openIds.add(id);
-    renderFrontend(); return;
+    const opening = !view.openIds.has(id);
+    opening ? view.openIds.add(id) : view.openIds.delete(id);
+    const card = td.closest('.card');
+    const detail = card && card.querySelector('.card-detail');
+    if (detail) { detail.classList.toggle('open', opening); td.textContent = opening ? '收起' : '详情'; }
+    else renderFrontend();
+    return;
   }
   const fc = e.target.closest('[data-filter]');
   if (fc) {
