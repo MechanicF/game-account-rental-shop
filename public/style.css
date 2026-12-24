@@ -864,3 +864,6 @@ input,select,textarea{transition:border-color .18s var(--ease),box-shadow .18s v
 
 .agree-warn{margin:0 22px 16px}
 @media (max-width:760px){.agree-warn{margin:0 16px 14px}.agree-actions{padding:14px 16px}}
+
+.pop-skip{display:flex;margin:0 22px 16px}
+@media (max-width:760px){.pop-skip{margin:0 16px 14px}}

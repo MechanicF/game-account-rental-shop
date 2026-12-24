@@ -646,8 +646,8 @@ function renderFrontend() {
   es.hidden = list.length > 0;
   $('emptyMsg').textContent = all.length ? '没有找到匹配的商品，换个筛选试试。' : '店主暂未上架商品，请稍后再来看看。';
   buildCsFloat();
-  maybeShowPopup();
   maybeShowAgreement();
+  maybeShowPopup();
 }
 
 /* 前台事件委托 */
@@ -729,8 +729,13 @@ function buildCsFloat() {
 }
 
 let popupShown = false;
+function agreementPending() {
+  const ag = store.settings.agreement;
+  return !ADMIN_MODE && ag && ag.enabled !== false && String(ag.content || '').trim()
+    && localStorage.getItem('shop_agreed') !== agreeSig(ag.content);
+}
 function maybeShowPopup() {
-  if (ADMIN_MODE || popupShown) return;
+  if (ADMIN_MODE || popupShown || agreementPending()) return;
   const pop = store.settings.popup;
   if (!pop || pop.enabled === false || !String(pop.content || '').trim()) return;
   const hiddenAt = Number(localStorage.getItem('shop_popup_hidden') || 0);
@@ -738,7 +743,7 @@ function maybeShowPopup() {
   popupShown = true;
   const card = openModal(modalHead('公告')
     + '<div class="rich-content">' + sanitizeHTML(pop.content) + '</div>'
-    + '<label class="check-line" style="margin-top:18px"><input type="checkbox" id="popNoMore"> 7 天内不再提示</label>'
+    + '<label class="check-line pop-skip"><input type="checkbox" id="popNoMore"> 7 天内不再提示</label>'
     + '<div class="agree-actions"><button type="button" class="btn btn-primary" id="popOk">知道了</button></div>');
   card.querySelector('#popOk').addEventListener('click', () => {
     if (card.querySelector('#popNoMore').checked) localStorage.setItem('shop_popup_hidden', String(Date.now()));
