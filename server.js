@@ -46,9 +46,10 @@ function defaultDB() {
 
 function writeDB(db) {
   const dir = path.dirname(DATA_FILE);
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = DATA_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), { mode: 0o600 });
+  try { fs.chmodSync(tmp, 0o600); } catch (e) {}
   fs.renameSync(tmp, DATA_FILE); // 原子写入，避免写一半损坏
 }
 
@@ -84,6 +85,25 @@ let db;
 function saveDB() { try { writeDB(db); } catch (e) { console.error('[shop] 保存数据失败:', e); } }
 
 /* ---------------- 数据备份 ---------------- */
+// [安全 v1.4.0] 备份/快照/导出统一脱敏：不带管理员密码哈希，不带 WebDAV 明文密码。
+// 恢复逻辑本来就不恢复 admin 凭据，WebDAV 密码留空时沿用现值，故脱敏不影响恢复。
+function sanitizedSettings(src) {
+  const out = Object.assign({}, src || {});
+  if (out.webdav && typeof out.webdav === 'object') {
+    const wd = Object.assign({}, out.webdav);
+    wd.hasPassword = !!wd.password;
+    delete wd.password;
+    out.webdav = wd;
+  }
+  return out;
+}
+function exportPayload() {
+  return { ok: true, app: 'shop', exportedAt: new Date().toISOString(), settings: sanitizedSettings(db.settings), products: db.products || [], pending: db.pending || [] };
+}
+function writeSnapshot(file) {
+  fs.writeFileSync(file, JSON.stringify(exportPayload(), null, 2), { mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch (e) {}
+}
 function backupDB(force) {
   try {
     const dir = path.join(__dirname, 'data', 'backups');
@@ -94,14 +114,14 @@ function backupDB(force) {
     if (!force) {
       const daily = 'db-' + stamp + '.json';
       if (fs.existsSync(path.join(dir, daily))) return daily;
-      fs.writeFileSync(path.join(dir, daily), fs.readFileSync(DATA_FILE));
+      writeSnapshot(path.join(dir, daily));
       const files = fs.readdirSync(dir).filter((x) => x.startsWith('db-') && x.endsWith('.json')).sort();
       while (files.length > 14) { const old = files.shift(); try { fs.unlinkSync(path.join(dir, old)); } catch (e) {} }
       console.log('[shop] 每日自动备份:', daily);
       return daily;
     }
     const manual = 'db-manual-' + stamp + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + '.json';
-    fs.writeFileSync(path.join(dir, manual), fs.readFileSync(DATA_FILE));
+    writeSnapshot(path.join(dir, manual));
     console.log('[shop] 手动快照:', manual);
     return manual;
   } catch (e) { console.error('[shop] 备份失败:', e); return null; }
@@ -165,8 +185,16 @@ function webdavRequest(method, urlStr, headers, body, timeoutMs, redirects, maxB
         res.resume();
         if(redirects >= 5){ return reject(new Error('WebDAV 重定向次数过多')); }
         let next;
-        try{ next = new URL(res.headers.location, urlStr).toString(); }catch(e){ return reject(new Error('重定向地址无效')); }
-        return webdavRequest(method, next, headers, body, timeoutMs, redirects + 1, maxBytes).then(resolve, reject);
+        let nextUrl;
+        try{ nextUrl = new URL(res.headers.location, urlStr); }catch(e){ return reject(new Error('重定向地址无效')); }
+        // [安全 v1.4.0] 跨源重定向不携带 Authorization，防凭据泄给第三方
+        let nextHeaders = headers;
+        if (nextUrl.origin !== u.origin && headers && (headers.Authorization || headers.authorization)) {
+          nextHeaders = Object.assign({}, headers);
+          delete nextHeaders.Authorization;
+          delete nextHeaders.authorization;
+        }
+        return webdavRequest(method, nextUrl.toString(), nextHeaders, body, timeoutMs, redirects + 1, maxBytes).then(resolve, reject);
       }
       const chunks = [];
       let n = 0, overflow = false;
@@ -419,7 +447,7 @@ function getCookies(req) {
   return out;
 }
 function isSecureReq(req) {
-  return !!(req && ((req.socket && req.socket.encrypted) || req.headers['x-forwarded-proto'] === 'https'));
+  return !!(req && ((req.socket && req.socket.encrypted) || (proxyTrusted(req) && req.headers['x-forwarded-proto'] === 'https')));
 }
 function setSession(res, token, req) {
   let c = 'shop_session=' + token + '; HttpOnly; Path=/; SameSite=Lax; Max-Age=' + (SESSION_TTL / 1000);
@@ -432,6 +460,33 @@ function clearSession(res, req) {
   res.setHeader('Set-Cookie', c);
 }
 
+/* 客户端 IP：默认 auto，仅当直连来源是本机/内网（反代）时才采信 X-Forwarded-For，
+ * 并从右往左数 TRUST_PROXY_HOPS 跳，防访客预置假 XFF。TRUST_PROXY=1 总是信任，0 永不。 */
+const TRUST_PROXY_MODE = (process.env.TRUST_PROXY || 'auto').toLowerCase();
+const TRUST_PROXY_HOPS = Math.min(16, Math.max(1, parseInt(process.env.TRUST_PROXY_HOPS || '1', 10) || 1));
+function isTrustedProxyPeer(remote) {
+  if (typeof remote !== 'string') return false;
+  let a = remote;
+  if (a.startsWith('::ffff:')) a = a.slice(7);
+  return a === '::1' || /^127\./.test(a) || /^10\./.test(a) || /^192\.168\./.test(a)
+    || /^172\.(1[6-9]|2\d|3[01])\./.test(a) || /^169\.254\./.test(a)
+    || /^f[cd][0-9a-f]{2}:/i.test(a) || /^fe[89ab][0-9a-f]:/i.test(a);
+}
+function proxyTrusted(req) {
+  if (TRUST_PROXY_MODE === '1' || TRUST_PROXY_MODE === 'true') return true;
+  if (TRUST_PROXY_MODE === '0' || TRUST_PROXY_MODE === 'false') return false;
+  return isTrustedProxyPeer(req.socket && req.socket.remoteAddress);
+}
+function clientIp(req) {
+  const remote = (req.socket && req.socket.remoteAddress) || 'unknown';
+  if (!proxyTrusted(req)) return remote;
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff !== 'string' || !xff) return remote;
+  const chain = xff.split(',').map((x) => x.trim()).filter(Boolean);
+  if (!chain.length) return remote;
+  const ip = chain[Math.max(0, chain.length - TRUST_PROXY_HOPS)];
+  return /^[0-9a-fA-F:.]{2,45}$/.test(ip) ? ip : remote;
+}
 /* 自助上架接口的简单限流：每 IP 10 分钟最多 10 次 */
 const limits = new Map();
 function limited(ip) {
@@ -468,16 +523,19 @@ function cleanStr(v, max) {
 function cleanFields(f) {
   const out = {};
   if (!f || typeof f !== 'object') return out;
+  let n = 0;
   for (const k in f) {
+    if (n >= 60) break;
+    if (k.length > 40 || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     if (typeof f[k] !== 'string') continue;
     const v = f[k].trim();
-    if (v) out[k] = v.slice(0, 500);
+    if (v) { out[k] = v.slice(0, 500); n++; }
   }
   return out;
 }
 function cleanImage(s) {
   if (typeof s !== 'string') return '';
-  if (!(s.startsWith('data:image/') || s.startsWith('http://') || s.startsWith('https://'))) return '';
+  if (!(/^data:image\/(png|jpeg|gif|webp);/.test(s) || s.startsWith('http://') || s.startsWith('https://'))) return '';
   if (s.length > 2 * 1024 * 1024) return '';
   return s;
 }
@@ -529,8 +587,9 @@ function publicProduct(p) {
   const fields = {};
   const src = p.fields || {};
   for (const k in src) {
-    if (hidden) { if (hidden.has(k)) continue; }
-    else if (k === 'coinRate' || k === 'deposit') continue;
+    // [安全 v1.4.0] 比例/押金/联系电话永远不下发前台，不依赖字段配置是否保存过
+    if (k === 'coinRate' || k === 'deposit' || k === 'phone') continue;
+    if (hidden && hidden.has(k)) continue;
     fields[k] = src[k];
   }
   return { id: p.id, name: p.name, fields, image: p.image || '', status: p.status, createdAt: p.createdAt, total: calcTotalServer(p), pinned: !!p.pinned, highlight: !!p.highlight };
@@ -625,7 +684,11 @@ function nextProductId() {
 
 async function apiRoute(req, res, u, p) {
   const method = req.method || 'GET';
-
+  // [安全 v1.4.0] 默认密码未修改前，服务端拒绝除改密/状态/登出外的全部后台接口，不再只靠前端引导。
+  if (p.startsWith('/api/admin/') && !['/api/admin/login', '/api/admin/logout', '/api/admin/state', '/api/admin/password'].includes(p)
+      && authed(req) && !db.admin) {
+    return sendJSON(res, req, 403, { ok: false, msg: '请先修改默认密码', mustChangePassword: true });
+  }
   if (method === 'GET' && p === '/api/health') return sendJSON(res, req, 200, { ok: true });
   if (method === 'GET' && p === '/api/store') {
     return sendJSON(res, req, 200, {
@@ -636,7 +699,7 @@ async function apiRoute(req, res, u, p) {
   }
 
   if (method === 'POST' && p === '/api/apply') {
-    const ip = req.socket.remoteAddress || 'unknown';
+    const ip = clientIp(req);
     if (limited(ip)) return sendJSON(res, req, 429, { ok: false, msg: '提交太频繁，请稍后再试' });
     let b;
     try { b = JSON.parse(await readBody(req) || '{}'); } catch (e) { return sendJSON(res, req, 400, { ok: false, msg: '请求格式错误' }); }
@@ -660,7 +723,7 @@ async function apiRoute(req, res, u, p) {
   if (method === 'POST' && p === '/api/admin/login') {
     let b;
     try { b = JSON.parse(await readBody(req) || '{}'); } catch (e) { return sendJSON(res, req, 400, { ok: false, msg: '请求格式错误' }); }
-    const loginIp = req.socket.remoteAddress || 'unknown';
+    const loginIp = clientIp(req);
     if (isLoginBlocked(loginIp, b.username)) {
       return sendJSON(res, req, 429, { ok: false, msg: '登录尝试过多，请 15 分钟后再试' });
     }
@@ -912,7 +975,7 @@ async function apiRoute(req, res, u, p) {
 
   if (method === 'GET' && p === '/api/admin/backup') {
     return authRoute(req, res, () => {
-      const payload = { ok: true, app: 'shop', exportedAt: new Date().toISOString(), settings: db.settings || {}, products: db.products || [], pending: db.pending || [] };
+      const payload = exportPayload();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="shop-backup.json"' });
       res.end(JSON.stringify(payload, null, 2));
     });

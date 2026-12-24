@@ -74,7 +74,7 @@ var FIELDS = [
   { key:'deposit',     label:'押金',               short:'押金',        adminOnly:true, placeholder:'如：50元' },
   { key:'contactTime', label:'可以联系到的时间段', short:'联系时间段',  placeholder:'如：白天' },
   { key:'realname',    label:'是否为本人实名',     short:'本人实名',    select:['是','否'] },
-  { key:'phone',       label:'联系电话',           short:'联系电话',    placeholder:'选填，默认仅后台可见' }
+  { key:'phone',       label:'联系电话',           short:'联系电话',    adminOnly:true,    placeholder:'选填，仅后台可见' }
 ];
 function fullLabel(fd){ return fd.label + (fd.note ? '（'+fd.note+'）' : ''); }
 
