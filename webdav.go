@@ -86,6 +86,12 @@ func webdavRequest(method, urlStr string, headers map[string]string, body []byte
 	}
 	curURL := urlStr
 	curHeaders := headers
+	var cancels []context.CancelFunc
+	defer func() {
+		for _, c := range cancels {
+			c()
+		}
+	}()
 	for redirects := 0; ; redirects++ {
 		u, err := url.Parse(curURL)
 		if err != nil {
@@ -95,13 +101,13 @@ func webdavRequest(method, urlStr string, headers map[string]string, body []byte
 			return nil, fmt.Errorf("WebDAV 仅支持 http/https")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		cancels = append(cancels, cancel) // 统一 defer 释放，不遗漏（DS P2-4）
 		var bodyReader io.Reader
 		if body != nil {
 			bodyReader = bytes.NewReader(body)
 		}
 		req, err := http.NewRequestWithContext(ctx, method, curURL, bodyReader)
 		if err != nil {
-			cancel()
 			return nil, fmt.Errorf("WebDAV 地址不合法")
 		}
 		for k, v := range curHeaders {
@@ -112,7 +118,6 @@ func webdavRequest(method, urlStr string, headers map[string]string, body []byte
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			cancel()
 			if ctx.Err() == context.DeadlineExceeded {
 				return nil, fmt.Errorf("WebDAV 请求超时")
 			}
@@ -122,7 +127,6 @@ func webdavRequest(method, urlStr string, headers map[string]string, body []byte
 			loc := resp.Header.Get("Location")
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
-			cancel()
 			if redirects >= 5 {
 				return nil, fmt.Errorf("WebDAV 重定向次数过多")
 			}
@@ -146,7 +150,6 @@ func webdavRequest(method, urlStr string, headers map[string]string, body []byte
 		}
 		data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		resp.Body.Close()
-		cancel()
 		if err != nil {
 			return nil, err
 		}
@@ -215,7 +218,7 @@ func webdavSetStatus(ok bool, msg string) {
 	wd["lastSyncAt"] = float64(nowMs())
 	wd["lastSyncOk"] = ok
 	wd["lastSyncMsg"] = msg
-	saveDB()
+	_ = saveDB() // 状态记录落盘失败仅日志（saveDB 内已打印），不影响同步结果
 }
 
 var (

@@ -147,9 +147,33 @@ func nowMs() int64 { return time.Now().UnixMilli() }
 
 /* ---------------- 数据层（JSON 文件） ---------------- */
 var (
-	mu sync.RWMutex // 保护 db / sessions / 限流表；读请求走读锁并行，WebDAV 网络调用期间临时释放写锁
-	db Obj
+	mu        sync.RWMutex // 保护 db / sessions / 限流表；读请求走读锁并行，WebDAV 网络调用期间临时释放写锁
+	db        Obj
+	dbVersion int64 // 每次成功落盘 +1；WebDAV 恢复下载前后比对，防并发操作被旧备份覆盖（DS P1-5）
 )
+
+// lockGuard 跟踪 handler 当前持锁状态：临时释放后 panic，defer 不会对未持有锁解锁（DS P0-1）
+type lockGuard struct {
+	held bool
+	read bool
+}
+
+func (g *lockGuard) lockWrite() {
+	if !g.held {
+		mu.Lock()
+		g.held, g.read = true, false
+	}
+}
+func (g *lockGuard) unlock() {
+	if g.held {
+		if g.read {
+			mu.RUnlock()
+		} else {
+			mu.Unlock()
+		}
+		g.held = false
+	}
+}
 
 func defaultDB() Obj {
 	// 首次启动内置一条示例商品，可登录后台删除
@@ -186,16 +210,47 @@ func writeDB() error {
 		return err
 	}
 	tmp := dataFile + ".tmp"
-	if err := os.WriteFile(tmp, marshalJSON(db, true), 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(marshalJSON(db, true)); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil { // fsync 后再 rename，防断电丢数据（DS P2-3）
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	_ = os.Chmod(tmp, 0o600)
-	return os.Rename(tmp, dataFile) // 原子写入，避免写一半损坏
+	if err := os.Rename(tmp, dataFile); err != nil { // 原子写入，避免写一半损坏
+		return err
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
 }
-func saveDB() {
+
+// saveDB 落盘并返回错误；写接口必须检查，失败不假成功（DS P0-2）
+func saveDB() error {
 	if err := writeDB(); err != nil {
 		fmt.Fprintln(os.Stderr, "[shop] 保存数据失败:", err)
+		return err
 	}
+	dbVersion++
+	return nil
+}
+func saveOr500(w http.ResponseWriter, r *http.Request) bool {
+	if err := saveDB(); err != nil {
+		sendJSON(w, r, 500, Obj{"ok": false, "msg": "保存失败，请稍后重试"})
+		return false
+	}
+	return true
 }
 
 func genAdminPath() string {
@@ -209,22 +264,19 @@ func genAdminPath() string {
 	return b.String()
 }
 
+// settings/pendingList 只读不回写 db（读锁下写 map 会崩，DS P1-1）；缺失字段由 initDB 补齐
 func settings() Obj {
-	s := asObj(db["settings"])
-	if s == nil {
-		s = Obj{}
-		db["settings"] = s
+	if s := asObj(db["settings"]); s != nil {
+		return s
 	}
-	return s
+	return Obj{}
 }
 func products() []any { return asArr(db["products"]) }
 func pendingList() []any {
-	p := asArr(db["pending"])
-	if p == nil {
-		p = []any{}
-		db["pending"] = p
+	if p := asArr(db["pending"]); p != nil {
+		return p
 	}
-	return p
+	return []any{}
 }
 func adminObj() Obj { return asObj(db["admin"]) }
 
@@ -245,10 +297,26 @@ func initDB() {
 			db = parsed
 		}
 	}
+	changed := false
+	if asObj(db["settings"]) == nil {
+		db["settings"] = Obj{"storeName": "游戏账号租赁", "contact": "", "copyTemplate": "编号：{id}（{name}）"}
+		changed = true
+	}
+	if asArr(db["products"]) == nil {
+		db["products"] = []any{}
+		changed = true
+	}
+	if asArr(db["pending"]) == nil {
+		db["pending"] = []any{}
+		changed = true
+	}
 	if settings()["adminPath"] == nil || settings()["adminPath"] == "" {
 		settings()["adminPath"] = genAdminPath()
-		_ = writeDB()
+		changed = true
 		fmt.Println("[shop] 已生成后台入口路径: /" + jsStr(settings()["adminPath"]))
+	}
+	if changed {
+		_ = writeDB()
 	}
 }
 
@@ -308,36 +376,38 @@ func listBackupNames() []string {
 	return names
 }
 
+var reDailyBackup = regexp.MustCompile(`^db-\d{8}\.json$`)
+
 // backupDB 调用方须持有 mu（init 阶段除外）。新建快照后异步触发 WebDAV 同步。
-func backupDB(force bool) string {
+func backupDB(force bool) (string, error) {
 	before := strings.Join(listBackupNames(), "|")
-	r := backupDBInner(force)
+	r, err := backupDBInner(force)
 	after := strings.Join(listBackupNames(), "|")
-	if r != "" && after != before {
+	if err == nil && r != "" && after != before {
 		scheduleWebdavSync()
 	}
-	return r
+	return r, err
 }
-func backupDBInner(force bool) string {
+func backupDBInner(force bool) (string, error) {
 	dir := backupDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, "[shop] 备份失败:", err)
-		return ""
+		return "", err
 	}
 	d := time.Now()
 	stamp := d.Format("20060102")
 	if !force {
 		daily := "db-" + stamp + ".json"
 		if _, err := os.Stat(filepath.Join(dir, daily)); err == nil {
-			return daily
+			return daily, nil
 		}
 		if err := writeSnapshot(filepath.Join(dir, daily)); err != nil {
 			fmt.Fprintln(os.Stderr, "[shop] 备份失败:", err)
-			return ""
+			return "", err
 		}
 		files := []string{}
 		for _, f := range listBackupNames() {
-			if strings.HasPrefix(f, "db-") {
+			if reDailyBackup.MatchString(f) { // 只轮换每日备份，手动快照不动（DS P1-4）
 				files = append(files, f)
 			}
 		}
@@ -346,15 +416,15 @@ func backupDBInner(force bool) string {
 			files = files[1:]
 		}
 		fmt.Println("[shop] 每日自动备份:", daily)
-		return daily
+		return daily, nil
 	}
-	manual := "db-manual-" + stamp + "-" + d.Format("150405") + ".json"
+	manual := "db-manual-" + stamp + "-" + d.Format("150405") + "-" + fmt.Sprintf("%03d", d.Nanosecond()/1e6) + ".json"
 	if err := writeSnapshot(filepath.Join(dir, manual)); err != nil {
 		fmt.Fprintln(os.Stderr, "[shop] 备份失败:", err)
-		return ""
+		return "", err
 	}
 	fmt.Println("[shop] 手动快照:", manual)
-	return manual
+	return manual, nil
 }
 
 /* ---------------- 会话与密码 ---------------- */
@@ -368,8 +438,9 @@ const sessionTTL = 3 * 24 * 3600 * 1000 // 3 天（毫秒）
 func hashPassword(pw, salt string) ([]byte, error) {
 	return scrypt.Key([]byte(pw), []byte(salt), 16384, 8, 1, 64)
 }
-func verifyAdmin(username, password string) bool {
-	adm := adminObj()
+
+// verifyAdminSnapshot 对锁内取出的 admin 快照验密，可在锁外跑 scrypt（DS P1-2）
+func verifyAdminSnapshot(adm Obj, username, password string) bool {
 	if adm == nil {
 		return strings.TrimSpace(username) == "admin" && password == "admin123"
 	}
@@ -385,6 +456,17 @@ func verifyAdmin(username, password string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare(h, stored) == 1
+}
+func adminSnapshot() Obj {
+	adm := adminObj()
+	if adm == nil {
+		return nil
+	}
+	cp := Obj{}
+	for k, v := range adm {
+		cp[k] = v
+	}
+	return cp
 }
 func authed(r *http.Request) bool {
 	c, err := r.Cookie("shop_session")
@@ -646,10 +728,26 @@ type limitEntry struct {
 
 var limits = map[string]*limitEntry{} // 自助上架：每 IP 10 分钟最多 10 次
 
+const limitMapCap = 10000 // 限流表上限，防伪造 IP 撑爆内存（DS P1-8）
+
+func pruneLimitMap(m map[string]*limitEntry) {
+	now := nowMs()
+	for k, e := range m {
+		if e.reset < now {
+			delete(m, k)
+		}
+	}
+}
 func limited(ip string) bool {
 	now := nowMs()
 	e := limits[ip]
 	if e == nil || e.reset < now {
+		if len(limits) >= limitMapCap {
+			pruneLimitMap(limits)
+		}
+		if len(limits) >= limitMapCap {
+			return true // 表满且无过期可清：宁可限流不可膨胀
+		}
 		e = &limitEntry{reset: now + 10*60*1000}
 		limits[ip] = e
 	}
@@ -677,6 +775,12 @@ func recordLoginFailure(ip, username string) {
 	k := loginKey(ip, username)
 	e := loginAttempts[k]
 	if e == nil || e.reset < nowMs() {
+		if len(loginAttempts) >= limitMapCap {
+			pruneLimitMap(loginAttempts)
+		}
+		if len(loginAttempts) >= limitMapCap {
+			return
+		}
 		e = &limitEntry{reset: nowMs() + 15*60*1000}
 		loginAttempts[k] = e
 	}
@@ -1144,12 +1248,14 @@ func cleanRestoredSettings(cur, inc Obj) Obj {
 	return out
 }
 
-// 恢复统一实现（调用方持有 mu），恢复前自动留本地快照
-func applyRestorePayload(b Obj) Obj {
+// 恢复统一实现（调用方持有 mu），恢复前自动留本地快照；快照失败中止恢复（DS P1-3）
+func applyRestorePayload(b Obj) (Obj, int) {
 	if b == nil || asArr(b["products"]) == nil {
-		return Obj{"ok": false, "msg": "备份文件缺少商品数据"}
+		return Obj{"ok": false, "msg": "备份文件缺少商品数据"}, 400
 	}
-	backupDB(true)
+	if _, err := backupDB(true); err != nil {
+		return Obj{"ok": false, "msg": "恢复前自动备份失败，已中止恢复，请先检查服务器存储"}, 500
+	}
 	prods := []any{}
 	for _, item := range asArr(b["products"]) {
 		if len(prods) >= 3000 {
@@ -1180,9 +1286,11 @@ func applyRestorePayload(b Obj) Obj {
 	if jsStr(settings()["adminPath"]) == "" {
 		settings()["adminPath"] = genAdminPath()
 	}
-	saveDB()
+	if err := saveDB(); err != nil {
+		return Obj{"ok": false, "msg": "保存失败，请稍后重试"}, 500
+	}
 	fmt.Println("[shop] 数据已恢复，商品数:", len(prods))
-	return Obj{"ok": true, "msg": "数据已恢复", "products": len(prods)}
+	return Obj{"ok": true, "msg": "数据已恢复", "products": len(prods)}, 200
 }
 
 /* ---------------- 接口 ---------------- */
@@ -1206,8 +1314,8 @@ var (
 	reSpace      = regexp.MustCompile(`\s`)
 )
 
-// apiRoute 调用时持有 mu；WebDAV 网络调用处临时释放
-func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
+// apiRoute 调用时持有 mu（经 guard 跟踪）；WebDAV 网络调用/scrypt 处临时释放
+func apiRoute(w http.ResponseWriter, r *http.Request, p string, g *lockGuard) {
 	method := r.Method
 	// [安全 v1.4.0] 默认密码未修改前，服务端拒绝除改密/状态/登出外的全部后台接口
 	if strings.HasPrefix(p, "/api/admin/") &&
@@ -1254,7 +1362,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 			"fields": cleanFields(b["fields"]), "image": cleanImage(b["image"]),
 			"createdAt": float64(nowMs()),
 		}}, pendingList()...)
-		saveDB()
+		if !saveOr500(w, r) {
+			return
+		}
 		fmt.Println("[shop] 收到自助上架申请:", name, "来自", ip)
 		sendJSON(w, r, 200, Obj{"ok": true, "msg": "申请已提交，店主审核通过后展示"})
 		return
@@ -1272,7 +1382,11 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 			sendJSON(w, r, 429, Obj{"ok": false, "msg": "登录尝试过多，请 15 分钟后再试"})
 			return
 		}
-		if !verifyAdmin(username, jsStr(b["password"])) {
+		admSnap := adminSnapshot()
+		g.unlock() // scrypt 锁外算，不堵前台读请求（DS P1-2）
+		verified := verifyAdminSnapshot(admSnap, username, jsStr(b["password"]))
+		g.lockWrite()
+		if !verified {
 			recordLoginFailure(loginIP, username)
 			sendJSON(w, r, 401, Obj{"ok": false, "msg": "账号或密码错误"})
 			return
@@ -1378,7 +1492,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 					"lastSyncMsg": jsStr(prevW["lastSyncMsg"]),
 				}
 			}
-			saveDB()
+			if !saveOr500(w, r) {
+				return
+			}
 			sendJSON(w, r, 200, Obj{"ok": true})
 		})
 		return
@@ -1409,9 +1525,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 				"url": pick("url"), "username": pick("username"),
 				"password": pwd, "remoteDir": pick("remoteDir"),
 			}
-			mu.Unlock()
+			g.unlock()
 			err := webdavTestConnection(webdavConfigFrom(testCfg))
-			mu.Lock()
+			g.lockWrite()
 			if err != nil {
 				sendJSON(w, r, 200, Obj{"ok": false, "msg": "连接失败：" + err.Error()})
 			} else {
@@ -1422,9 +1538,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 	}
 	if method == "POST" && p == "/api/admin/webdav/sync" {
 		authRoute(w, r, func() {
-			mu.Unlock()
+			g.unlock()
 			res := syncLatestToWebDAV(true)
-			mu.Lock()
+			g.lockWrite()
 			status := 200
 			if !jsTruthy(res["ok"]) {
 				status = 500
@@ -1486,7 +1602,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 				return
 			}
 			db["admin"] = Obj{"username": newUser, "salt": salt, "hash": hex.EncodeToString(h)}
-			saveDB()
+			if !saveOr500(w, r) {
+				return
+			}
 			cur := ""
 			if c, err := r.Cookie("shop_session"); err == nil {
 				cur = c.Value
@@ -1524,7 +1642,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 				"pinned": jsTruthy(b["pinned"]), "highlight": jsTruthy(b["highlight"]),
 			}
 			db["products"] = append([]any{prod}, products()...)
-			saveDB()
+			if !saveOr500(w, r) {
+				return
+			}
 			sendJSON(w, r, 200, Obj{"ok": true, "id": prod["id"]})
 		})
 		return
@@ -1577,7 +1697,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 				if v, present := b["highlight"]; present {
 					prod["highlight"] = jsTruthy(v)
 				}
-				saveDB()
+				if !saveOr500(w, r) {
+					return
+				}
 				sendJSON(w, r, 200, Obj{"ok": true})
 			})
 			return
@@ -1591,7 +1713,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 					}
 				}
 				db["products"] = out
-				saveDB()
+				if !saveOr500(w, r) {
+					return
+				}
 				sendJSON(w, r, 200, Obj{"ok": true})
 			})
 			return
@@ -1631,7 +1755,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 				fmt.Println("[shop] 审核通过并上架:", jsStr(it["name"]), "编号", prod["id"])
 			}
 			db["pending"] = append(pend[:idx], pend[idx+1:]...)
-			saveDB()
+			if !saveOr500(w, r) {
+				return
+			}
 			sendJSON(w, r, 200, Obj{"ok": true})
 		})
 		return
@@ -1673,7 +1799,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 			if v, present := b["contact"]; present {
 				it["contact"] = cleanStr(v, 100)
 			}
-			saveDB()
+			if !saveOr500(w, r) {
+				return
+			}
 			fmt.Println("[shop] 已编辑待审核申请:", jsStr(it["name"]))
 			sendJSON(w, r, 200, Obj{"ok": true})
 		})
@@ -1697,21 +1825,17 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 				sendJSON(w, r, 400, Obj{"ok": false, "msg": "备份文件格式错误"})
 				return
 			}
-			result := applyRestorePayload(b)
-			if !jsTruthy(result["ok"]) {
-				sendJSON(w, r, 400, result)
-				return
-			}
-			sendJSON(w, r, 200, result)
+			result, status := applyRestorePayload(b)
+			sendJSON(w, r, status, result)
 		})
 		return
 	}
 
 	if method == "GET" && p == "/api/admin/webdav/backups" {
 		authRoute(w, r, func() {
-			mu.Unlock()
+			g.unlock()
 			files, err := webdavListBackups()
-			mu.Lock()
+			g.lockWrite()
 			if err != nil {
 				sendJSON(w, r, 200, Obj{"ok": false, "msg": err.Error()})
 				return
@@ -1728,9 +1852,9 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 				return
 			}
 			name := jsStr(b["name"])
-			mu.Unlock()
+			g.unlock()
 			buf, err := webdavDownloadBackup(name)
-			mu.Lock()
+			g.lockWrite()
 			if err == nil {
 				var parsed Obj
 				if json.Unmarshal(buf, &parsed) != nil {
@@ -1765,15 +1889,21 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 				return
 			}
 			name := jsStr(b["name"])
-			mu.Unlock()
+			ver := dbVersion
+			g.unlock()
 			buf, err := webdavDownloadBackup(name)
-			mu.Lock()
+			g.lockWrite()
+			if err == nil && dbVersion != ver {
+				// 下载期间数据被改过，拒绝用旧备份覆盖（DS P1-5）
+				sendJSON(w, r, 409, Obj{"ok": false, "msg": "下载期间数据已被修改，已取消恢复，请重试"})
+				return
+			}
 			if err == nil {
 				var parsed Obj
 				if json.Unmarshal(buf, &parsed) != nil {
 					err = fmt.Errorf("备份内容不是有效 JSON")
 				} else {
-					result := applyRestorePayload(parsed)
+					result, _ := applyRestorePayload(parsed)
 					if !jsTruthy(result["ok"]) {
 						err = fmt.Errorf("%s", strOr(result["msg"], "恢复失败"))
 					} else {
@@ -1836,10 +1966,11 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string) {
 					sendJSON(w, r, 400, Obj{"ok": false, "msg": "备份文件数据不完整"})
 					return
 				}
-				result := applyRestorePayload(b)
-				fmt.Println("[shop] 已从本地备份恢复:", name)
-				_ = result
-				sendJSON(w, r, 200, Obj{"ok": true, "msg": "数据已恢复"})
+				result, status := applyRestorePayload(b)
+				if status == 200 {
+					fmt.Println("[shop] 已从本地备份恢复:", name)
+				}
+				sendJSON(w, r, status, result)
 			default:
 				sendJSON(w, r, 405, Obj{"ok": false, "msg": "不支持该方法"})
 			}
@@ -1943,13 +2074,15 @@ func serveStatic(w http.ResponseWriter, r *http.Request, p string) {
 func handler(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	// 读请求走读锁并行处理；写请求及需临时释放锁做 WebDAV 网络调用的接口走写锁
+	g := &lockGuard{}
 	if (r.Method == "GET" || r.Method == "HEAD") && p != "/api/admin/webdav/backups" {
 		mu.RLock()
-		defer mu.RUnlock()
+		g.held, g.read = true, true
 	} else {
 		mu.Lock()
-		defer mu.Unlock()
+		g.held = true
 	}
+	defer g.unlock()
 	defer func() {
 		if rec := recover(); rec != nil {
 			fmt.Fprintln(os.Stderr, "[shop] 请求处理出错:", rec)
@@ -1957,7 +2090,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	if strings.HasPrefix(p, "/api/") {
-		apiRoute(w, r, p)
+		apiRoute(w, r, p, g)
 		return
 	}
 	if ap := jsStr(settings()["adminPath"]); ap != "" && p == "/"+ap {
@@ -1969,15 +2102,15 @@ func handler(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 	initDB()
-	backupDB(false)
+	_, _ = backupDB(false)
 	go func() { // 每小时检查每日快照
 		for range time.Tick(time.Hour) {
 			mu.Lock()
-			backupDB(false)
+			_, _ = backupDB(false)
 			mu.Unlock()
 		}
 	}()
-	go func() { // 定期清理过期会话
+	go func() { // 定期清理过期会话与限流条目（DS P1-8）
 		for range time.Tick(time.Hour) {
 			mu.Lock()
 			now := nowMs()
@@ -1986,6 +2119,8 @@ func main() {
 					delete(sessions, k)
 				}
 			}
+			pruneLimitMap(limits)
+			pruneLimitMap(loginAttempts)
 			mu.Unlock()
 		}
 	}()
@@ -2002,7 +2137,13 @@ func main() {
 	fmt.Println("  后台登录:  页面底部「后台管理」（默认 admin / admin123）")
 	fmt.Println("  数据文件:  " + dataFile + " （备份复制它即可）")
 	fmt.Println("==============================================")
-	srv := &http.Server{Handler: http.HandlerFunc(handler)}
+	srv := &http.Server{ // 超时防慢速攻击（DS P1-6）
+		Handler:           http.HandlerFunc(handler),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	if err := srv.Serve(ln); err != nil {
 		fmt.Fprintln(os.Stderr, "[shop] 服务退出:", err)
 		os.Exit(1)
