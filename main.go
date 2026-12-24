@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"math/big"
 	"net"
@@ -146,7 +147,7 @@ func nowMs() int64 { return time.Now().UnixMilli() }
 
 /* ---------------- 数据层（JSON 文件） ---------------- */
 var (
-	mu sync.Mutex // 保护 db / sessions / 限流表；WebDAV 网络调用期间会临时释放
+	mu sync.RWMutex // 保护 db / sessions / 限流表；读请求走读锁并行，WebDAV 网络调用期间临时释放写锁
 	db Obj
 )
 
@@ -425,6 +426,25 @@ type staticEntry struct {
 
 var staticCache = map[string]*staticEntry{}
 
+// 启动时预热静态缓存（内容/ETag/gzip），请求期只读，避免并发写 map
+func init() {
+	_ = fs.WalkDir(publicFS, "public", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		buf, err := publicFS.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		e := &staticEntry{buf: buf, etag: etagFor(buf)}
+		if len(buf) > 1024 {
+			e.gz = gzipBytes(buf)
+		}
+		staticCache[strings.TrimPrefix(p, "public/")] = e
+		return nil
+	})
+}
+
 func sendBuffer(w http.ResponseWriter, r *http.Request, buf []byte, contentType, cacheControl string, pre *staticEntry) {
 	etag := etagFor(buf)
 	if pre != nil && pre.etag != "" {
@@ -452,9 +472,6 @@ func sendBuffer(w http.ResponseWriter, r *http.Request, buf []byte, contentType,
 			out = pre.gz
 		} else {
 			out = gzipBytes(buf)
-			if pre != nil {
-				pre.gz = out
-			}
 		}
 		h.Set("Content-Encoding", "gzip")
 	}
@@ -1908,7 +1925,6 @@ func serveStatic(w http.ResponseWriter, r *http.Request, p string) {
 			return
 		}
 		entry = &staticEntry{buf: buf, etag: etagFor(buf)}
-		staticCache[rel] = entry
 	}
 	ext := strings.ToLower(path.Ext(rel))
 	contentType := mimeTypes[ext]
@@ -1926,8 +1942,14 @@ func serveStatic(w http.ResponseWriter, r *http.Request, p string) {
 /* ---------------- 主服务 ---------------- */
 func handler(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
-	mu.Lock()
-	defer mu.Unlock()
+	// 读请求走读锁并行处理；写请求及需临时释放锁做 WebDAV 网络调用的接口走写锁
+	if (r.Method == "GET" || r.Method == "HEAD") && p != "/api/admin/webdav/backups" {
+		mu.RLock()
+		defer mu.RUnlock()
+	} else {
+		mu.Lock()
+		defer mu.Unlock()
+	}
 	defer func() {
 		if rec := recover(); rec != nil {
 			fmt.Fprintln(os.Stderr, "[shop] 请求处理出错:", rec)
