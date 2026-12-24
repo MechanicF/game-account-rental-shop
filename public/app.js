@@ -118,7 +118,8 @@ const DEFAULT_FIELDS = [
   { key:'stamina',     label:'体力等级',           short:'体力',        placeholder:'如：满' },
   { key:'load',        label:'负重等级',           short:'负重',        placeholder:'如：满' },
   { key:'insurance',   label:'保险',               short:'保险',        note:'体验卡标明格数+几天+几张', placeholder:'如：9格' },
-  { key:'skins',       label:'红皮或刀皮',         short:'红皮/刀皮',   wide:true, textarea:true, placeholder:'多个皮肤用逗号分隔，如：水墨，黑狼，天际线' },
+  { key:'redSkins',    label:'红皮',               short:'红皮',        wide:true, type:'skins', skins:true, multi:true, catalog:'redSkins', note:'从图鉴选择，可手动追加' },
+  { key:'daggerSkins', label:'刀皮',               short:'刀皮',        wide:true, type:'skins', skins:true, multi:true, catalog:'daggerSkins', note:'从图鉴选择，可手动追加' },
   { key:'region',      label:'大区(Q/V)',          short:'大区',        select:['Q','V'] },
   { key:'pwd',         label:'是否支持账密',       short:'支持账密',    note:'V区不用填', select:['','是','否'] },
   { key:'rent',        label:'租期',               short:'租期',        placeholder:'如：日租 / 周租 / 月租' },
@@ -137,9 +138,10 @@ function mapField(cf) {
     type: cf.type || 'text', options,
     select: (cf.type === 'select' && options.length) ? options : undefined,
     textarea: cf.type === 'textarea',
-    multi: cf.type === 'multi' && options.length > 0,
+    multi: (cf.type === 'multi' && options.length > 0) || cf.type === 'skins',
+    skins: cf.type === 'skins', catalog: cf.catalog || cf.key,
     expcard: cf.type === 'expcard',
-    wide: cf.type === 'textarea' || cf.type === 'multi',
+    wide: cf.type === 'textarea' || cf.type === 'multi' || cf.type === 'skins',
     adminOnly: !!cf.adminOnly, filter: cf.filter !== false, show: cf.show !== false,
     required: cf.required === true, frozen: cf.frozen === true,
   };
@@ -151,6 +153,13 @@ function applyFieldConfig() {
   if (sig === fieldsSig) return;
   fieldsSig = sig;
   FIELDS = (Array.isArray(pf) && pf.length) ? pf.map(mapField) : DEFAULT_FIELDS.slice();
+  // 旧版单字段 skins（红皮或刀皮）自动拆为红皮+刀皮两字段
+  const si = FIELDS.findIndex(fd => fd.key === 'skins');
+  if (si >= 0 && !FIELDS.some(fd => fd.key === 'redSkins')) {
+    FIELDS.splice(si, 1,
+      { key:'redSkins', label:'红皮', short:'红皮', wide:true, type:'skins', skins:true, multi:true, catalog:'redSkins', note:'从图鉴选择，可手动追加' },
+      { key:'daggerSkins', label:'刀皮', short:'刀皮', wide:true, type:'skins', skins:true, multi:true, catalog:'daggerSkins', note:'从图鉴选择，可手动追加' });
+  }
   genFields('formFields', 'f_');
   genFields('applyFields', 'a_');
 }
@@ -164,7 +173,13 @@ function genFields(containerId, prefix) {
   wrap.innerHTML = FIELDS.filter(fd => !(prefix === 'a_' && fd.adminOnly)).map(fd => {
     const fid = prefix + fd.key;
     let ctrl;
-    if (fd.multi) {
+    if (fd.skins) {
+      ctrl = '<input type="hidden" id="' + fid + '">'
+        + '<div class="skin-picker" data-skin-picker="' + fid + '" data-catalog="' + esc(fd.catalog || fd.key) + '">'
+        +   '<div class="skin-selected"></div>'
+        +   '<div class="skin-search-wrap"><input type="text" class="skin-search" placeholder="搜索图鉴添加，或输入名称后回车手动追加" autocomplete="off">'
+        +   '<div class="skin-dropdown" hidden></div></div></div>';
+    } else if (fd.multi) {
       ctrl = '<input type="hidden" id="' + fid + '"><div class="multi-chips" data-multi="' + fid + '">'
         + fd.options.map(o => '<label class="mchip"><input type="checkbox" value="' + esc(o) + '">' + esc(o) + '</label>').join('') + '</div>';
     } else if (fd.expcard) {
@@ -178,8 +193,7 @@ function genFields(containerId, prefix) {
       ctrl = '<select id="' + fid + '">' + fd.select.map(o =>
         '<option value="' + esc(o) + '">' + (o === '' ? '（不填）' : esc(o)) + '</option>').join('') + '</select>';
     } else if (fd.textarea) {
-      ctrl = '<textarea id="' + fid + '" rows="2" placeholder="' + esc(fd.placeholder || '') + '"></textarea>'
-        + (fd.key === 'skins' ? '<input type="text" list="dfNames" class="df-pick" data-target="' + fid + '" placeholder="联想添加：输入武器/干员名后回车追加">' : '');
+      ctrl = '<textarea id="' + fid + '" rows="2" placeholder="' + esc(fd.placeholder || '') + '"></textarea>';
     } else {
       ctrl = '<input id="' + fid + '" type="text" placeholder="' + esc(fd.placeholder || '') + '">';
     }
@@ -193,6 +207,7 @@ function genFields(containerId, prefix) {
       hid.value = [...box.querySelectorAll('input:checked')].map(i => i.value).join('，');
     });
   });
+  wrap.querySelectorAll('[data-skin-picker]').forEach(initSkinPicker);
   wrap.querySelectorAll('[data-exp]').forEach(box => {
     const rebuild = () => {
       const sel = box.querySelector('.exp-sel'), chk = box.querySelector('.exp-chk'),
@@ -208,7 +223,10 @@ function genFields(containerId, prefix) {
 function syncFieldControls(prefix) {
   FIELDS.forEach(fd => {
     const hid = $(prefix + fd.key); if (!hid) return;
-    if (fd.multi) {
+    if (fd.skins) {
+      const box = document.querySelector('[data-skin-picker="' + prefix + fd.key + '"]');
+      if (box && box._renderSkinSelected) box._renderSkinSelected();
+    } else if (fd.multi) {
       const box = document.querySelector('[data-multi="' + prefix + fd.key + '"]');
       if (box) {
         const vals = splitWords(hid.value);
@@ -237,6 +255,9 @@ function collectFields(prefix) {
   return fields;
 }
 function fillFields(prefix, values) {
+  values = Object.assign({}, values || {});
+  // 旧商品单字段 skins 带入红皮，供人工拆分到刀皮
+  if (values.skins && !values.redSkins) values.redSkins = values.skins;
   FIELDS.forEach(fd => {
     const el = $(prefix + fd.key);
     if (el) el.value = (values && values[fd.key] != null) ? values[fd.key] : '';
@@ -252,32 +273,71 @@ function validateRequired(fields, skipAdminOnly) {
   return true;
 }
 
-/* 三角洲数据联想（delta-force-core） */
-let dfLoaded = false;
-function loadDfNames() {
-  if (dfLoaded) return; dfLoaded = true;
-  fetch('/api/df').then(r => r.json()).then(d => {
-    const names = [];
-    (d.weapons || []).forEach(c => (c.weapons || []).forEach(w => names.push(w.name)));
-    (d.operators || []).forEach(c => (c.operators || []).forEach(o => names.push(o.name)));
-    const dl = document.createElement('datalist'); dl.id = 'dfNames';
-    dl.innerHTML = names.map(n => '<option value="' + esc(n) + '">').join('');
-    document.body.appendChild(dl);
-  }).catch(() => { dfLoaded = false; });
-}
-document.addEventListener('keydown', ev => {
-  const t = ev.target;
-  if (t && t.classList && t.classList.contains('df-pick') && ev.key === 'Enter') {
-    ev.preventDefault();
-    const v = String(t.value || '').trim(); if (!v) return;
-    const ta = $(t.dataset.target);
-    if (ta) ta.value = ta.value.trim() ? ta.value.replace(/[，,、\s]+$/, '') + '，' + v : v;
-    t.value = '';
+/* 皮肤图鉴（Relink 藏品/皮肤列表，/api/skins）+ 多选控件 */
+let skinsCatalog = null, skinsCatalogPromise = null;
+function loadSkinsCatalog() {
+  if (skinsCatalog) return Promise.resolve(skinsCatalog);
+  if (!skinsCatalogPromise) {
+    skinsCatalogPromise = fetch('/api/skins').then(r => r.json()).then(d => {
+      skinsCatalog = d; return d;
+    }).catch(() => { skinsCatalogPromise = null; return { redSkins: [], daggerSkins: [] }; });
   }
-});
-document.addEventListener('focusin', ev => {
-  if (ev.target && ev.target.classList && ev.target.classList.contains('df-pick')) loadDfNames();
-});
+  return skinsCatalogPromise;
+}
+function initSkinPicker(box) {
+  const hid = $(box.dataset.skinPicker);
+  const selEl = box.querySelector('.skin-selected');
+  const input = box.querySelector('.skin-search');
+  const drop = box.querySelector('.skin-dropdown');
+  const group = box.dataset.catalog;
+  const getVals = () => splitWords(hid.value);
+  const setVals = vals => { hid.value = [...new Set(vals)].join('，'); renderSelected(); };
+  function renderSelected() {
+    const vals = getVals();
+    selEl.innerHTML = vals.map(v =>
+      '<span class="skin-chip' + (group === 'redSkins' ? ' red' : ' gold') + '">' + esc(v)
+      + '<button type="button" class="skin-chip-x" data-remove="' + esc(v) + '" aria-label="移除">✕</button></span>').join('');
+    selEl.hidden = !vals.length;
+  }
+  box._renderSkinSelected = renderSelected;
+  selEl.addEventListener('click', e => {
+    const btn = e.target.closest('[data-remove]');
+    if (btn) setVals(getVals().filter(v => v !== btn.dataset.remove));
+  });
+  async function showDrop() {
+    const cat = await loadSkinsCatalog();
+    const q = input.value.trim().toLowerCase();
+    const vals = getVals();
+    const items = (cat[group] || []).filter(it =>
+      !vals.includes(it.name) && (!q || it.name.toLowerCase().includes(q)));
+    drop.innerHTML = items.length
+      ? items.map(it => '<button type="button" class="skin-opt" data-add="' + esc(it.name) + '">'
+          + '<span>' + esc(it.name) + '</span>'
+          + (it.rare ? '<span class="skin-rare">' + esc(it.rare) + '</span>' : '') + '</button>').join('')
+      : '<div class="skin-opt-empty">图鉴中无匹配，输入名称后回车可手动追加</div>';
+    drop.hidden = false;
+  }
+  input.addEventListener('focus', showDrop);
+  input.addEventListener('input', showDrop);
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const v = input.value.trim(); if (!v) return;
+      setVals(getVals().concat(splitWords(v)));
+      input.value = ''; showDrop();
+    } else if (e.key === 'Escape') drop.hidden = true;
+  });
+  drop.addEventListener('mousedown', e => {
+    const btn = e.target.closest('[data-add]');
+    if (!btn) return;
+    e.preventDefault();
+    setVals(getVals().concat([btn.dataset.add]));
+    input.value = ''; showDrop(); input.focus();
+  });
+  input.addEventListener('blur', () => setTimeout(() => { drop.hidden = true; }, 150));
+  renderSelected();
+  loadSkinsCatalog();
+}
 
 /* 图片读取压缩（前后台共用） */
 function readImageFile(file, cb) {
@@ -318,21 +378,24 @@ function verifiedChip(p) {
   return '<span class="chip green" title="扫码核实于 ' + esc(formatTime(p.verifiedAt)) + '">已核实 ' + (d.getMonth() + 1) + '-' + d.getDate() + '</span>';
 }
 function skinChipsHTML(fd, v) {
-  return '<span class="skin-chips">' + splitWords(v).map(w => {
-    const cls = /红|赤|绯/.test(w) ? ' red' : /刀|刃|爪|鹰|重塑|北极星/.test(w) ? ' gold' : '';
-    return '<span class="skin-chip' + cls + '">' + esc(w) + '</span>';
-  }).join('') + '</span>';
+  const cls = fd.key === 'redSkins' ? ' red' : fd.key === 'daggerSkins' ? ' gold' : '';
+  return '<span class="skin-chips">' + splitWords(v).map(w =>
+    '<span class="skin-chip' + cls + '">' + esc(w) + '</span>').join('') + '</span>';
 }
+const LEGACY_SKINS_FIELD = { key:'skins', label:'红皮/刀皮（旧）', short:'红皮/刀皮', wide:true, multi:true };
 function fieldValueHTML(fd, v) {
   if (fd.multi || fd.textarea) return skinChipsHTML(fd, v);
   return esc(v);
 }
 function orderedFilled(p) {
   const f = p.fields || {};
-  return visibleFields().filter(fd => {
+  const list = visibleFields().filter(fd => {
     const v = f[fd.key];
     return v != null && String(v).trim() !== '';
   });
+  // 旧版单字段 skins 未拆分前仍展示
+  if (f.skins && String(f.skins).trim() && !f.redSkins && !f.daggerSkins) list.push(LEGACY_SKINS_FIELD);
+  return list;
 }
 function fieldGridHTML(p, list) {
   const f = p.fields || {};
@@ -437,6 +500,7 @@ function filterOptions(fd, all) {
     }
     if (fd.multi || fd.textarea) splitWords(raw).forEach(w => seen.set(w, w));
     else seen.set(raw, raw);
+    if (fd.key === 'redSkins') splitWords((p.fields || {}).skins).forEach(w => seen.set(w, w));
   });
   let opts = [...seen.keys()];
   if (fd.key === 'insurance') opts.sort((a, b) => parseInt(a) - parseInt(b));
@@ -470,7 +534,10 @@ function matchFilters(p) {
       const m = raw.match(/(\d+)\s*格/);
       return m ? sel.has(m[1] + '格') : false;
     }
-    if (fd && (fd.multi || fd.textarea)) return splitWords(raw).some(w => sel.has(w));
+    if (fd && (fd.multi || fd.textarea)) {
+      const words = splitWords(raw).concat(key === 'redSkins' ? splitWords(f.skins) : []);
+      return words.some(w => sel.has(w));
+    }
     return sel.has(raw);
   });
 }
@@ -531,6 +598,7 @@ function copyAll(id) {
     const v = f[fd.key];
     if (v != null && String(v).trim() !== '') lines.push(fullLabel(fd) + '：' + v);
   });
+  if (f.skins && !f.redSkins && !f.daggerSkins) lines.push('红皮/刀皮：' + f.skins);
   if (p.verifiedAt) lines.push('核实状态：已扫码核实（' + formatTime(p.verifiedAt) + '）');
   if (store.settings.contact) lines.push('店主联系方式：' + store.settings.contact);
   copyText(lines.join('\n'), '全部信息已复制');
@@ -794,9 +862,12 @@ function openVerify(context, onDone) {
 function fillVerifiedIntoForm(prefix, v) {
   const coinsEl = $(prefix + 'coins');
   if (coinsEl && v.coins) coinsEl.value = fmtCoinsM(v.coins);
-  const skinsEl = $(prefix + 'skins');
-  const names = (v.operatorSkins || []).map(x => x.name).concat((v.daggerSkins || []).map(x => x.name));
-  if (skinsEl && names.length) skinsEl.value = names.join('，');
+  const redEl = $(prefix + 'redSkins'), dgEl = $(prefix + 'daggerSkins');
+  const opNames = (v.operatorSkins || []).map(x => x.name);
+  const dgNames = (v.daggerSkins || []).map(x => x.name);
+  if (redEl && opNames.length) redEl.value = opNames.join('，');
+  if (dgEl && dgNames.length) dgEl.value = dgNames.join('，');
+  syncFieldControls(prefix);
   const levelEl = $(prefix + 'level');
   if (levelEl && v.level && !levelEl.value) levelEl.value = v.level;
 }
@@ -1201,7 +1272,7 @@ function buildSettings() {
   $('setContent').innerHTML = SET_GROUPS.map(([k]) =>
     '<div data-set-group="' + k + '"' + (k === setTab ? '' : ' hidden') + '></div>').join('');
   buildStoreCard(); buildAccountCard(); buildFieldCard(); buildCsCard();
-  buildPopupCard(); buildAgreementCard(); buildRelinkCard(); buildDfCard();
+  buildPopupCard(); buildAgreementCard(); buildRelinkCard(); buildDfCard(); buildSkinsCard();
   buildBackupCard(); buildUsageCard();
 }
 const setGroupEl = k => document.querySelector('[data-set-group="' + k + '"]');
@@ -1556,7 +1627,7 @@ function buildRelinkCard() {
 function buildDfCard() {
   setGroupEl('df').innerHTML = '<div class="set-card"><h4>三角洲游戏数据</h4>'
     + '<p class="form-hint" style="margin:0 0 12px">干员、武器等基础数据来自 delta-force-core，每日自动检查更新；'
-    + '上架表单的红皮/刀皮字段可用联想输入快速添加。</p>'
+    + '红皮/刀皮可选范围见下方皮肤图鉴。</p>'
     + '<p id="dfInfo" style="margin:0 0 14px">加载中…</p>'
     + '<button type="button" class="btn btn-outline" id="dfUpdateBtn">立即更新</button></div>';
   $('dfUpdateBtn').addEventListener('click', async () => {
@@ -1568,6 +1639,34 @@ function buildDfCard() {
     } catch (e) { toast(e.message); }
     btn.disabled = false; btn.textContent = '立即更新';
   });
+}
+function buildSkinsCard() {
+  const el = setGroupEl('df');
+  el.insertAdjacentHTML('beforeend', '<div class="set-card"><h4>皮肤图鉴（红皮 / 刀皮）</h4>'
+    + '<p class="form-hint" style="margin:0 0 12px">可选范围来自 Relink 藏品/皮肤图鉴：红皮为干员皮肤，刀皮为近战皮肤。'
+    + '手动更新需已配置 Relink API Key，每次消耗少量积分（约 1 次图鉴查询）。'
+    + '图鉴未收录的新皮肤可在表单中手动输入追加。</p>'
+    + '<p id="skinsInfo" style="margin:0 0 14px">加载中…</p>'
+    + '<button type="button" class="btn btn-outline" id="skinsUpdateBtn">立即更新图鉴</button></div>');
+  $('skinsUpdateBtn').addEventListener('click', async () => {
+    const btn = $('skinsUpdateBtn'); btn.disabled = true; btn.textContent = '更新中…';
+    try {
+      const d = await api('/api/admin/skins/update', { method: 'POST' });
+      toast('图鉴已更新：红皮 ' + d.redCount + ' 条，刀皮 ' + d.daggerCount + ' 条');
+      skinsCatalog = null; skinsCatalogPromise = null;
+      fillSkinsInfo();
+    } catch (e) { toast(e.message); }
+    btn.disabled = false; btn.textContent = '立即更新图鉴';
+  });
+  fillSkinsInfo();
+}
+async function fillSkinsInfo() {
+  const el = $('skinsInfo'); if (!el) return;
+  try {
+    const d = await (await fetch('/api/skins')).json();
+    el.textContent = '红皮 ' + (d.redSkins || []).length + ' 条 · 刀皮 ' + (d.daggerSkins || []).length + ' 条'
+      + (d.updatedAt ? ' · 更新于 ' + formatTime(d.updatedAt) : '');
+  } catch (e) { el.textContent = '图鉴加载失败'; }
 }
 async function fillDfInfo() {
   const el = $('dfInfo'); if (!el) return;

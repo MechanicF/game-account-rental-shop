@@ -1568,6 +1568,29 @@ func apiRoute(w http.ResponseWriter, r *http.Request, p string, g *lockGuard) {
 		sendJSON(w, r, 200, dfData())
 		return
 	}
+	if method == "GET" && p == "/api/skins" {
+		sendJSON(w, r, 200, skinsData())
+		return
+	}
+	if method == "POST" && p == "/api/admin/skins/update" {
+		authRoute(w, r, func() {
+			key := jsStr(settings()["relinkApiKey"])
+			if key == "" {
+				sendJSON(w, r, 400, Obj{"ok": false, "msg": "请先在设置里配置 Relink API Key"})
+				return
+			}
+			g.unlock() // 拉图鉴走网络，锁外执行
+			cat, err := fetchSkinsCatalog(key)
+			g.lockWrite()
+			if err != nil {
+				sendJSON(w, r, 502, Obj{"ok": false, "msg": err.Error()})
+				return
+			}
+			sendJSON(w, r, 200, Obj{"ok": true, "redCount": len(asArr(cat["redSkins"])),
+				"daggerCount": len(asArr(cat["daggerSkins"])), "updatedAt": cat["updatedAt"]})
+		})
+		return
+	}
 	if method == "POST" && p == "/api/admin/df/update" {
 		authRoute(w, r, func() {
 			cmdStr := os.Getenv("DF_UPDATE_CMD")
