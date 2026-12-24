@@ -1180,8 +1180,8 @@ func cleanProductFields(v any) []any {
 			"key": cleanStr(fd["key"], 40), "label": cleanStr(fd["label"], 30),
 			"short": cleanStr(fd["short"], 30), "note": cleanStr(fd["note"], 100),
 			"type": typ, "options": opts,
-			"adminOnly": jsTruthy(fd["adminOnly"]), "filter": jsTruthy(fd["filter"]),
-			"show": jsTruthy(fd["show"]), "required": jsTruthy(fd["required"]),
+			"adminOnly": jsTruthy(fd["adminOnly"]), "filter": fd["filter"] != false,
+			"show": fd["show"] != false, "required": jsTruthy(fd["required"]),
 			"frozen": jsTruthy(fd["frozen"]),
 		})
 	}
