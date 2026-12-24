@@ -1,9 +1,9 @@
 'use strict';
 /* ============================================================
  * 三角洲租号店前端（重写版，零依赖原生 JS）
- * 结构：基础工具 → 字段定义 → 前台橱窗 → 自助上架 → 扫码核实
+ * 结构：基础工具 → 字段定义 → 前台橱窗 → 自助上架
  *       → 后台（商品/待审/表单） → 设置（字段管理/客服/公告/协议/
- *         Relink/游戏数据/备份/WebDAV）
+ *         游戏数据/备份/WebDAV）
  * ============================================================ */
 
 /* ---------------- 基础工具 ---------------- */
@@ -101,7 +101,7 @@ function openModal(html, opts) {
   back.addEventListener('click', e => { if (e.target === back && !(opts && opts.lock)) closeModal(); });
   return back.querySelector('.modal-card');
 }
-function closeModal() { $('modalRoot').innerHTML = ''; stopVerifyPoll(); }
+function closeModal() { $('modalRoot').innerHTML = ''; }
 const modalHead = title => '<div class="modal-head"><h3>' + esc(title) + '</h3><button type="button" class="modal-close" data-close aria-label="关闭">✕</button></div>';
 document.addEventListener('click', e => { if (e.target.closest('[data-close]')) closeModal(); });
 
@@ -366,11 +366,6 @@ const view = {
 };
 const isMobile = () => window.innerWidth <= 760;
 
-function verifiedChip(p) {
-  if (!p.verifiedAt) return '';
-  const d = new Date(p.verifiedAt);
-  return '<span class="chip green" title="扫码核实于 ' + esc(formatTime(p.verifiedAt)) + '">已核实 ' + (d.getMonth() + 1) + '-' + d.getDate() + '</span>';
-}
 function skinChipsHTML(fd, v) {
   const cls = fd.key === 'redSkins' ? ' red' : fd.key === 'daggerSkins' ? ' gold' : '';
   return '<span class="skin-chips">' + splitWords(v).map(w =>
@@ -415,7 +410,6 @@ function cardHTML(p) {
     +     (f.level ? '<span class="lv-chip">Lv.' + esc(f.level) + '</span>' : '') + '</div>'
     +     (p.pinned ? '<span class="chip gold">置顶</span>' : '')
     +     (p.highlight ? '<span class="chip gold">高亮</span>' : '')
-    +     verifiedChip(p)
     +     (p.total ? '<span class="chip accent">合计 ' + esc(p.total) + '</span>' : '')
     +     (!p.image ? '<span class="chip">编号 ' + esc(p.id) + '</span>' : '')
     +     (!p.image && f.region ? '<span class="chip gold">' + esc(f.region) + '区</span>' : '')
@@ -459,7 +453,7 @@ function tableHTML(list) {
     html += '<div class="trow" style="' + tpl + '">'
       + '<div class="tcell frozen t-account" style="left:0">' + esc(maskName(p.name))
       +   '<span class="sub">编号 ' + esc(p.id) + (p.pinned ? ' · 置顶' : '') + (p.highlight ? ' · 高亮' : '') + '</span>'
-      +   (p.verifiedAt ? '<span class="sub">' + verifiedChip(p) + '</span>' : '') + '</div>'
+      +   '</div>'
       + cols.map((fd, i) => {
           const v = f[fd.key];
           return '<div class="tcell' + (fd.frozen ? ' frozen' : '') + '" style="' + frozenStyle[i] + '">'
@@ -593,7 +587,6 @@ function copyAll(id) {
     if (v != null && String(v).trim() !== '') lines.push(fullLabel(fd) + '：' + v);
   });
   if (f.skins && !f.redSkins && !f.daggerSkins) lines.push('红皮/刀皮：' + f.skins);
-  if (p.verifiedAt) lines.push('核实状态：已扫码核实（' + formatTime(p.verifiedAt) + '）');
   if (store.settings.contact) lines.push('店主联系方式：' + store.settings.contact);
   copyText(lines.join('\n'), '全部信息已复制');
 }
@@ -778,108 +771,11 @@ function maybeShowAgreement() {
   });
 }
 
-/* ---------------- Relink 扫码核实 ---------------- */
-/* context: 'apply'（公开接口，结果绑定自助上架）| 'admin'（后台接口） */
-let verifyPoll = null;
-let applyVerifySession = '';   // 自助上架核实成功后的 sessionId，提交时带给服务端
-let formVerified = null;       // 后台表单核实标记
-function stopVerifyPoll() { if (verifyPoll) { clearInterval(verifyPoll); verifyPoll = null; } }
-const fmtCoinsM = coins => {
-  if (!coins) return '';
-  const m = coins / 1e6;
-  return (m >= 100 ? Math.round(m) : Math.round(m * 10) / 10) + 'M';
-};
-function openVerify(context, onDone) {
-  const base = context === 'admin' ? '/api/admin/relink' : '/api/relink';
-  const card = openModal(modalHead('扫码核实账号')
-    + '<p class="hint">使用游戏绑定的 QQ 或微信扫码，自动核实哈夫币、角色皮肤与刀皮并填入表单。核实结果由服务端记录，展示时带「已核实」标记。</p>'
-    + '<div class="verify-box">'
-    +   '<div class="verify-channels">'
-    +     '<button type="button" class="btn btn-primary" data-ch="qq">QQ 扫码</button>'
-    +     '<button type="button" class="btn btn-outline" data-ch="wechat">微信扫码</button>'
-    +   '</div>'
-    +   '<div class="verify-qr" id="verifyQr">选择扫码方式后显示二维码</div>'
-    +   '<p class="verify-status" id="verifyStatus"></p>'
-    +   '<div id="verifySummary"></div>'
-    + '</div>');
-  const statusEl = card.querySelector('#verifyStatus');
-  const qrEl = card.querySelector('#verifyQr');
-  card.querySelectorAll('[data-ch]').forEach(btn => btn.addEventListener('click', async () => {
-    stopVerifyPoll();
-    card.querySelectorAll('[data-ch]').forEach(b => { b.disabled = true; });
-    statusEl.textContent = '正在获取二维码…';
-    try {
-      const d = await api(base + '/qr', { method: 'POST', body: JSON.stringify({ channel: btn.dataset.ch }) });
-      qrEl.innerHTML = '<img src="' + esc(d.qrImage || d.qrUrl || '') + '" alt="扫码二维码">';
-      statusEl.textContent = '请使用' + (btn.dataset.ch === 'qq' ? ' QQ' : '微信') + '扫码并确认登录';
-      const sid = d.sessionId;
-      verifyPoll = setInterval(async () => {
-        try {
-          const s = await api(base + '/status?sessionId=' + encodeURIComponent(sid));
-          if (s.status === 'scanned') statusEl.textContent = s.msg;
-          else if (s.status === 'expired' || s.status === 'error') {
-            stopVerifyPoll();
-            statusEl.textContent = s.msg;
-            card.querySelectorAll('[data-ch]').forEach(b => { b.disabled = false; });
-          } else if (s.status === 'done') {
-            stopVerifyPoll();
-            statusEl.textContent = '扫码成功，正在拉取核实数据…';
-            const v = await api(base + '/verify', { method: 'POST', body: JSON.stringify({ sessionId: sid }) });
-            const opNames = (v.operatorSkins || []).map(x => x.name);
-            const dgNames = (v.daggerSkins || []).map(x => x.name);
-            card.querySelector('#verifySummary').innerHTML = '<div class="verify-summary">'
-              + '昵称：' + esc(v.nickname || '—') + '<br>'
-              + '哈夫币：' + esc(fmtCoinsM(v.coins) || '—') + '（' + Number(v.coins || 0).toLocaleString() + '）<br>'
-              + '等级：' + esc(v.level || '—') + ' · 段位分：' + esc(v.rankpoint || '—') + '<br>'
-              + '角色皮肤 ' + opNames.length + ' 个' + (opNames.length ? '：' + esc(opNames.join('，')) : '') + '<br>'
-              + '刀皮 ' + dgNames.length + ' 把' + (dgNames.length ? '：' + esc(dgNames.join('，')) : '') + '<br>'
-              + '枪械皮肤共 ' + esc(v.gunSkinTotal || 0) + ' 个'
-              + (v.banned ? '<br><span style="color:var(--red);font-weight:700">注意：该账号存在封禁记录</span>' : '')
-              + '</div><div class="agree-actions"><button type="button" class="btn btn-primary" id="verifyApply">填入表单</button></div>';
-            statusEl.textContent = '核实完成';
-            card.querySelector('#verifyApply').addEventListener('click', () => {
-              onDone(v, sid);
-              closeModal();
-              toast('核实数据已填入表单');
-            });
-          }
-        } catch (e) {
-          if (e.message && e.message.includes('积分')) {
-            stopVerifyPoll();
-            statusEl.textContent = e.message;
-            card.querySelectorAll('[data-ch]').forEach(b => { b.disabled = false; });
-          }
-          /* 其他轮询错误忽略，继续等 */
-        }
-      }, 2000);
-    } catch (e) {
-      statusEl.textContent = e.message;
-      card.querySelectorAll('[data-ch]').forEach(b => { b.disabled = false; });
-    }
-  }));
-}
-function fillVerifiedIntoForm(prefix, v) {
-  const coinsEl = $(prefix + 'coins');
-  if (coinsEl && v.coins) coinsEl.value = fmtCoinsM(v.coins);
-  const redEl = $(prefix + 'redSkins'), dgEl = $(prefix + 'daggerSkins');
-  const opNames = (v.operatorSkins || []).map(x => x.name);
-  const dgNames = (v.daggerSkins || []).map(x => x.name);
-  if (redEl && opNames.length) redEl.value = opNames.join('，');
-  if (dgEl && dgNames.length) dgEl.value = dgNames.join('，');
-  syncFieldControls(prefix);
-  const levelEl = $(prefix + 'level');
-  if (levelEl && v.level && !levelEl.value) levelEl.value = v.level;
-}
-
 /* ---------------- 自助上架 ---------------- */
 let applyImage = '';
 function openApply() {
-  applyVerifySession = '';
   const card = openModal(modalHead('自助上架')
-    + '<div id="applyFormWrap"><p class="hint">填写账号信息提交给店主，<b>审核通过后</b>才会在店铺展示。'
-    + (store.settings.relinkEnabled
-        ? (store.settings.requireVerify ? '本站要求先扫码核实账号后才能提交。' : '扫码核实后展示时带「已核实」标记，更容易成交。')
-        : '') + '</p>'
+    + '<div id="applyFormWrap"><p class="hint">填写账号信息提交给店主，<b>审核通过后</b>才会在店铺展示。</p>'
     + '<form id="applyForm" novalidate>'
     +   '<div class="form-grid">'
     +     '<div class="form-group"><label for="a_name">游戏昵称 <span class="req">*</span></label>'
@@ -887,9 +783,6 @@ function openApply() {
     +     '<div class="form-group"><label for="a_contact">你的联系方式 <span class="req">*</span></label>'
     +       '<input id="a_contact" type="text" placeholder="微信 / QQ / 电话，店主审核时联系你"></div>'
     +   '</div>'
-    +   (store.settings.relinkEnabled
-        ? '<p class="form-note" id="applyVerifyNote">尚未核实。<button type="button" class="btn btn-outline btn-sm" id="applyVerifyBtn" style="margin-left:8px">扫码核实</button></p>'
-        : '')
     +   '<div class="form-grid" id="applyFields"></div>'
     +   '<div class="form-group img-group"><label>账号截图（选填）</label><div class="img-box">'
     +     '<div class="img-preview"><img id="applyImgPreview" alt="预览" hidden><span class="img-ph" id="applyImgPh">无图</span></div>'
@@ -925,36 +818,8 @@ function openApply() {
     applyImage = u; updatePreview(); toast('已使用该图片链接');
   });
   $('applyImgClear').addEventListener('click', () => { applyImage = ''; $('applyImgUrl').value = ''; updatePreview(); });
-  const vb = $('applyVerifyBtn');
-  if (vb) vb.addEventListener('click', () => {
-    const keep = {
-      name: $('a_name').value, contact: $('a_contact').value,
-      fields: collectFields('a_'), image: applyImage,
-    };
-    openVerify('apply', (v, sid) => {
-      openApplyRestore(keep);
-      applyVerifySession = sid;
-      fillVerifiedIntoForm('a_', v);
-      if (!$('a_name').value && v.nickname) $('a_name').value = v.nickname;
-      const note = $('applyVerifyNote');
-      if (note) note.innerHTML = '已扫码核实：哈夫币 ' + esc(fmtCoinsM(v.coins) || '—')
-        + '，角色皮肤 ' + (v.operatorSkins || []).length + ' 个，刀皮 ' + (v.daggerSkins || []).length
-        + ' 把。提交后展示带「已核实」标记。';
-    });
-  });
   $('applyForm').addEventListener('submit', submitApply);
   setTimeout(() => { const n = $('a_name'); if (n) n.focus(); }, 50);
-}
-/* 核实弹窗关闭后恢复自助上架表单内容 */
-function openApplyRestore(keep) {
-  openApply();
-  $('a_name').value = keep.name || '';
-  $('a_contact').value = keep.contact || '';
-  fillFields('a_', keep.fields || {});
-  applyImage = keep.image || '';
-  const pv = $('applyImgPreview'), ph = $('applyImgPh');
-  pv.hidden = !applyImage; ph.hidden = !!applyImage;
-  if (applyImage) pv.src = applyImage;
 }
 async function submitApply(ev) {
   ev.preventDefault();
@@ -963,15 +828,11 @@ async function submitApply(ev) {
   if (!contact) { toast('请填写联系方式，方便店主联系你'); return; }
   const fields = collectFields('a_');
   if (!validateRequired(fields, true)) return;
-  if (store.settings.requireVerify && !applyVerifySession) {
-    toast('本站要求先扫码核实账号后才能上架'); return;
-  }
   const btn = $('applySubmitBtn'); btn.disabled = true;
   try {
     await api('/api/apply', { method: 'POST', body: JSON.stringify({
-      name, contact, fields, image: applyImage, relinkSessionId: applyVerifySession,
+      name, contact, fields, image: applyImage,
     }) });
-    applyVerifySession = '';
     $('applyFormWrap').hidden = true;
     $('applyResult').hidden = false;
     $('applyContactHint').textContent = store.settings.contact ? '店主联系方式：' + store.settings.contact : '';
@@ -1062,7 +923,6 @@ function renderAdmin() {
       p.total ? '<span class="chip accent">合计 ' + esc(p.total) + '</span>' : '',
       p.pinned ? '<span class="chip gold">置顶</span>' : '',
       p.highlight ? '<span class="chip gold">高亮</span>' : '',
-      verifiedChip(p),
     ].join('');
     return '<div class="admin-row' + (p.status === 'off' ? ' off' : '') + '">'
       + '<div class="a-info"><div class="a-title"><span class="a-num">' + esc(p.id) + '</span>' + esc(p.name)
@@ -1112,10 +972,6 @@ function openForm(p) {
   pendEditId = null;
   editId = p ? p.id : null;
   formImage = p ? (p.image || '') : '';
-  formVerified = p && p.verifiedAt ? {
-    verifiedAt: p.verifiedAt, verifiedCoins: p.verifiedCoins || 0,
-    verifiedLevel: p.verifiedLevel || 0, verifiedRankpoint: p.verifiedRankpoint || 0,
-  } : null;
   $('formTitle').textContent = p ? '编辑商品 · 编号 ' + p.id : '新增商品';
   $('f_name').value = p ? p.name : '';
   fillFields('f_', p ? p.fields : {});
@@ -1125,20 +981,8 @@ function openForm(p) {
   $('f_highlight').checked = p ? !!p.highlight : false;
   document.querySelector('#productForm button[type=submit]').textContent = '保存商品';
   const cg = $('peContactGroup'); if (cg) cg.remove();
-  $('relinkFormBtn').hidden = !store.settings.showVerify;
-  updateVerifyNote();
   updateImagePreview();
   showView('form');
-}
-function updateVerifyNote() {
-  const note = $('relinkFormNote');
-  if (formVerified && formVerified.verifiedAt) {
-    note.hidden = false;
-    note.textContent = '已扫码核实（' + formatTime(formVerified.verifiedAt) + '）'
-      + (formVerified.verifiedCoins ? '，哈夫币 ' + fmtCoinsM(formVerified.verifiedCoins) : '')
-      + (formVerified.verifiedLevel ? '，等级 ' + formVerified.verifiedLevel : '')
-      + (formVerified.verifiedRankpoint ? '，段位分 ' + formVerified.verifiedRankpoint : '') + '。';
-  } else note.hidden = true;
 }
 async function saveProduct(ev) {
   ev.preventDefault();
@@ -1165,7 +1009,6 @@ async function saveProduct(ev) {
       status: $('f_status').checked ? 'on' : 'off',
       pinned: $('f_pinned').checked, highlight: $('f_highlight').checked,
     };
-    if (formVerified) Object.assign(body, formVerified);
     if (editId) await api('/api/admin/products/' + encodeURIComponent(editId), { method: 'PUT', body: JSON.stringify(body) });
     else await api('/api/admin/products', { method: 'POST', body: JSON.stringify(body) });
     editId = null;
@@ -1191,7 +1034,6 @@ function renderPending() {
       f.region ? '<span class="chip gold">' + esc(f.region) + '区</span>' : '',
       f.rank ? '<span class="chip">' + esc(f.rank) + '</span>' : '',
       f.coins ? '<span class="chip">哈夫币 ' + esc(f.coins) + '</span>' : '',
-      verifiedChip(it),
       '<span class="chip">联系：' + esc(it.contact || '未填写') + '</span>',
     ].join('');
     const detail = FIELDS.filter(fd => {
@@ -1221,16 +1063,11 @@ async function pendingAction(act, id, el) {
       if (!it) { toast('申请不存在'); return; }
       openForm(null);
       pendEditId = id;
-      formVerified = it.verifiedAt ? {
-        verifiedAt: it.verifiedAt, verifiedCoins: it.verifiedCoins || 0,
-        verifiedLevel: it.verifiedLevel || 0, verifiedRankpoint: it.verifiedRankpoint || 0,
-      } : null;
       $('formTitle').textContent = '编辑申请';
       $('f_name').value = it.name || '';
       fillFields('f_', it.fields || {});
       formImage = it.image || '';
       updateImagePreview();
-      updateVerifyNote();
       $('f_status').checked = true;
       document.querySelector('#productForm button[type=submit]').textContent = '保存修改';
       const cg = document.createElement('div');
@@ -1257,7 +1094,7 @@ async function pendingAction(act, id, el) {
 const SET_GROUPS = [
   ['store', '店铺信息'], ['account', '账号密码'], ['fields', '字段管理'],
   ['cs', '客服设置'], ['popup', '公告弹窗'], ['agreement', '阅读协议'],
-  ['relink', '扫码核实'], ['df', '游戏数据'], ['backup', '数据备份'], ['usage', '使用说明'],
+  ['df', '游戏数据'], ['backup', '数据备份'], ['usage', '使用说明'],
 ];
 let setTab = localStorage.getItem('shop_settings_tab') || 'store';
 if (!SET_GROUPS.some(([k]) => k === setTab)) setTab = 'store';
@@ -1274,7 +1111,7 @@ function buildSettings() {
   $('setContent').innerHTML = SET_GROUPS.map(([k]) =>
     '<div data-set-group="' + k + '"' + (k === setTab ? '' : ' hidden') + '></div>').join('');
   buildStoreCard(); buildAccountCard(); buildFieldCard(); buildCsCard();
-  buildPopupCard(); buildAgreementCard(); buildRelinkCard(); buildDfCard(); buildSkinsCard();
+  buildPopupCard(); buildAgreementCard(); buildDfCard(); buildSkinsCard();
   buildBackupCard(); buildUsageCard();
 }
 const setGroupEl = k => document.querySelector('[data-set-group="' + k + '"]');
@@ -1598,36 +1435,6 @@ function buildAgreementCard() {
       + '<div class="agree-actions"><button type="button" class="btn btn-primary" data-close>关闭预览</button></div>');
   });
 }
-function buildRelinkCard() {
-  setGroupEl('relink').innerHTML = '<div class="set-card"><h4>扫码核实（Relink）</h4>'
-    + '<p class="form-hint" style="margin:0 0 14px">配置 Relink API Key 后，访客自助上架与后台编辑商品时可扫码核实哈夫币、角色皮肤与刀皮，'
-    + '展示时带「已核实」标记。每次核实消耗 6 积分（约 6 厘钱），积分由店主账号承担；公开接口已按 IP 限流防刷。'
-    + 'Key 在 relink.wiki 开发者平台创建，每日签到可领免费积分。</p>'
-    + '<div class="form-group wide"><label for="relinkKey">Relink API Key</label>'
-    +   '<input id="relinkKey" type="password" placeholder="留空表示不修改" autocomplete="off"></div>'
-    + '<p class="form-hint" id="relinkStatus"></p>'
-    + '<label class="check-line" style="margin-top:12px"><input type="checkbox" id="showVerify"> 显示扫码核实入口（前台自助上架与后台编辑商品，默认隐藏）</label><br>'
-    + '<label class="check-line" style="margin-top:12px"><input type="checkbox" id="requireVerify"> 强制核实：自助上架必须先扫码核实才能提交</label>'
-    + '<div class="btn-row" style="margin-top:14px">'
-    +   '<button type="button" class="btn btn-primary" id="relinkSave">保存核实设置</button>'
-    +   '<button type="button" class="btn btn-danger-ghost" id="relinkClear">清除 API Key</button></div></div>';
-  $('relinkSave').addEventListener('click', async () => {
-    try {
-      await putSettings({
-        relinkApiKey: $('relinkKey').value.trim(),
-        requireVerify: $('requireVerify').checked,
-        showVerify: $('showVerify').checked,
-      }, '核实设置已保存');
-      $('relinkKey').value = '';
-    } catch (e) { toast(e.message); }
-  });
-  $('relinkClear').addEventListener('click', async () => {
-    if (!confirm('确定清除 Relink API Key 吗？清除后扫码核实功能关闭。')) return;
-    try {
-      await putSettings({ relinkApiKey: '', relinkApiKeyClear: true, requireVerify: false, showVerify: false }, 'API Key 已清除');
-    } catch (e) { toast(e.message); }
-  });
-}
 function buildDfCard() {
   setGroupEl('df').innerHTML = '<div class="set-card"><h4>三角洲游戏数据</h4>'
     + '<p class="form-hint" style="margin:0 0 12px">干员、武器等基础数据来自 delta-force-core，每日自动检查更新；'
@@ -1647,21 +1454,9 @@ function buildDfCard() {
 function buildSkinsCard() {
   const el = setGroupEl('df');
   el.insertAdjacentHTML('beforeend', '<div class="set-card"><h4>皮肤图鉴（红皮 / 刀皮）</h4>'
-    + '<p class="form-hint" style="margin:0 0 12px">可选范围来自 Relink 藏品/皮肤图鉴：红皮为干员皮肤，刀皮为近战皮肤。'
-    + '手动更新需已配置 Relink API Key，每次消耗少量积分（约 1 次图鉴查询）。'
+    + '<p class="form-hint" style="margin:0 0 12px">红皮为干员皮肤，刀皮为近战皮肤，表单中可点选。'
     + '图鉴未收录的新皮肤可在表单中手动输入追加。</p>'
-    + '<p id="skinsInfo" style="margin:0 0 14px">加载中…</p>'
-    + '<button type="button" class="btn btn-outline" id="skinsUpdateBtn">立即更新图鉴</button></div>');
-  $('skinsUpdateBtn').addEventListener('click', async () => {
-    const btn = $('skinsUpdateBtn'); btn.disabled = true; btn.textContent = '更新中…';
-    try {
-      const d = await api('/api/admin/skins/update', { method: 'POST' });
-      toast('图鉴已更新：红皮 ' + d.redCount + ' 条，刀皮 ' + d.daggerCount + ' 条');
-      skinsCatalog = null; skinsCatalogPromise = null;
-      fillSkinsInfo();
-    } catch (e) { toast(e.message); }
-    btn.disabled = false; btn.textContent = '立即更新图鉴';
-  });
+    + '<p id="skinsInfo" style="margin:0 0 14px">加载中…</p></div>');
   fillSkinsInfo();
 }
 async function fillSkinsInfo() {
@@ -1689,7 +1484,7 @@ function buildBackupCard() {
     +   '<button type="button" class="btn btn-outline" id="backupRestoreBtn">从备份恢复</button>'
     +   '<input type="file" id="backupFile" accept="application/json,.json" hidden>'
     + '</div>'
-    + '<p class="form-hint">备份包含全部设置、商品（含已下架）与待审核申请，敏感信息（密码、API Key）已脱敏。'
+    + '<p class="form-hint">备份包含全部设置、商品（含已下架）与待审核申请，敏感信息（密码）已脱敏。'
     + '恢复会用备份覆盖当前数据，恢复前服务器会自动留一份快照。</p>'
     + '<div id="backupList"><p class="form-hint">加载中…</p></div></div>'
     + '<div class="set-card"><h4>WebDAV 云备份</h4><div class="form-grid">'
@@ -1839,7 +1634,6 @@ function buildUsageCard() {
   setGroupEl('usage').innerHTML = '<div class="set-card"><h4>使用说明</h4><ol class="usage-list">'
     + '<li>商品的新增、编辑、上架/下架<b>保存后前台立即生效</b>，无需再导出文件；</li>'
     + '<li>客户点「自助上架」提交后，申请会直接出现在「待审核」，点「通过」自动上架；</li>'
-    + '<li>配置 Relink API Key 后，客户上架时可扫码核实账号，展示带「已核实」标记；</li>'
     + '<li>所有数据保存在服务器上，任何设备打开网页看到的是同一份数据；</li>'
     + '<li>上线后请立即修改默认密码，并保管好后台入口路径与服务器登录信息。</li>'
     + '</ol></div>';
@@ -1865,9 +1659,6 @@ function fillSettingsUI() {
   const ag = s.agreement || {};
   $('agrTitle').value = ag.title || ''; $('agrContent').value = ag.content || '';
   $('agrEnabled').checked = ag.enabled !== false;
-  $('relinkStatus').textContent = s.hasRelinkApiKey ? '当前已配置 API Key' + (s.showVerify ? '，扫码核实入口已显示。' : '，扫码核实入口已隐藏（勾选下方开关后显示）。') : '当前未配置 API Key，扫码核实未开启。';
-  $('requireVerify').checked = !!s.requireVerify;
-  $('showVerify').checked = !!s.showVerify;
   const wd = s.webdav || {};
   $('wdUrl').value = wd.url || ''; $('wdUser').value = wd.username || '';
   $('wdDir').value = wd.remoteDir || 'shop-backups';
@@ -1953,18 +1744,6 @@ function bindEvents() {
   $('formBack').addEventListener('click', () => {
     showView(pendEditId ? 'pending' : 'list');
     pendEditId = null;
-  });
-  $('relinkFormBtn').addEventListener('click', () => {
-    if (!store.settings.hasRelinkApiKey) { toast('请先在设置里配置 Relink API Key'); return; }
-    openVerify('admin', (summary) => {
-      fillVerifiedIntoForm('f_', summary);
-      if (!$('f_name').value && summary.nickname) $('f_name').value = summary.nickname;
-      formVerified = {
-        verifiedAt: summary.verifiedAt || Date.now(), verifiedCoins: summary.coins || 0,
-        verifiedLevel: summary.level || 0, verifiedRankpoint: summary.rankpoint || 0,
-      };
-      updateVerifyNote();
-    });
   });
   $('imgPick').addEventListener('click', () => $('imgFile').click());
   $('imgFile').addEventListener('change', e => {

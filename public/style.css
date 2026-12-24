@@ -493,23 +493,6 @@ input[type="checkbox"],input[type="radio"]{accent-color:var(--accent);width:16px
 .img-url-row{display:flex;gap:8px;width:100%}
 .img-url-row input{flex:1;min-width:0}
 
-/* ---------- 扫码核实 ---------- */
-.verify-box{display:flex;flex-direction:column;gap:14px}
-.verify-channels{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.verify-qr{
-  width:220px;height:220px;margin:0 auto;overflow:hidden;
-  border:1px dashed var(--line-strong);border-radius:var(--radius);
-  background:var(--surface-2);color:var(--faint);
-  display:grid;place-items:center;font-size:13px;text-align:center;padding:12px;
-}
-.verify-qr img{width:100%;height:100%;object-fit:contain;display:block}
-.verify-status{text-align:center;color:var(--muted);font-size:14px}
-.verify-status.ok{color:var(--green);font-weight:600}
-.verify-status.err{color:var(--red);font-weight:600}
-.verify-summary{
-  background:var(--surface-2);border:1px solid var(--line);
-  border-radius:var(--radius-sm);padding:14px 16px;font-size:14px;line-height:1.7;
-}
 
 /* ---------- 后台登录 ---------- */
 #adminLoginView{
@@ -778,8 +761,7 @@ input[type="checkbox"],input[type="radio"]{accent-color:var(--accent);width:16px
   .cs-float{right:14px;bottom:14px}
   .table-wrap{max-height:calc(100vh - 190px)}
   .site-footer{padding:22px 12px 30px}
-  .verify-channels{grid-template-columns:1fr}
-  .alogin-card{padding:30px 22px}
+    .alogin-card{padding:30px 22px}
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition:none!important;animation:none!important}
@@ -789,9 +771,8 @@ input[type="checkbox"],input[type="radio"]{accent-color:var(--accent);width:16px
 .modal-card>.hint{margin:16px 22px 0}
 .modal-card>form,.modal-card>#applyFormWrap{padding:18px 22px 22px}
 .modal-card>#applyFormWrap>.hint{margin:0 0 16px}
-.verify-box{padding:18px 22px 22px}
 .rich-content{padding:18px 22px}
-@media (max-width:760px){.modal-card>form,.modal-card>#applyFormWrap,.verify-box{padding-left:16px;padding-right:16px}.modal-card>.hint{margin-left:16px;margin-right:16px}}
+@media (max-width:760px){.modal-card>form,.modal-card>#applyFormWrap{padding-left:16px;padding-right:16px}.modal-card>.hint{margin-left:16px;margin-right:16px}}
 
 /* 皮肤多选控件 */
 .skin-picker{display:flex;flex-direction:column;gap:8px}

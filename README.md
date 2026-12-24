@@ -2,9 +2,9 @@
 
 一个开箱即用的游戏账号租赁店铺系统。后端零第三方依赖，只需 Node.js 18+ 即可运行；前台支持浏览、筛选、自助上架，后台提供商品管理、待审审核、自定义字段、内容配置与异地备份。数据持久化到本地 JSON 文件，不依赖任何数据库服务。
 
-> **Go 版（推荐，主入口）** · 后端 Go 实现（main.go + webdav.go + relink.go）：API、数据文件 `data/db.json`、scrypt 密码哈希与 Node 版完全兼容，前端 `public/` 一字未改并通过 go:embed 嵌入，单二进制部署。构建：`go build -trimpath -ldflags='-s -w' -o shop .`，运行：`PORT=3000 ./shop`（数据目录在二进制同目录 `data/`）。唯一外部依赖 `golang.org/x/crypto`（scrypt）。回归测试：`node test/check-go.js`（25 项安全断言 + Node 数据兼容）。Node 版 `server.js` 保留共存，二选一运行即可，数据可互换。
+> **Go 版（推荐，主入口）** · 后端 Go 实现（main.go + webdav.go + skins.go）：API、数据文件 `data/db.json`、scrypt 密码哈希与 Node 版完全兼容，前端 `public/` 一字未改并通过 go:embed 嵌入，单二进制部署。构建：`go build -trimpath -ldflags='-s -w' -o shop .`，运行：`PORT=3000 ./shop`（数据目录在二进制同目录 `data/`）。唯一外部依赖 `golang.org/x/crypto`（scrypt）。回归测试：`node test/check-go.js`（25 项安全断言 + Node 数据兼容）。Node 版 `server.js` 保留共存，二选一运行即可，数据可互换。
 >
-> **前端重写 + 扫码核实下放** · 前端合并为零依赖原生 JS 单文件（`public/app.js`，删除 Hook 式 `adapt.js`），L 冷灰浅色唯一主题；Relink 扫码核实开放给访客自助上架（店主在后台配置 API Key，公开接口按 IP 限流 qr 10 次/小时、verify 3 次/小时，核实结果由服务端保管并写入待审记录，前端无法伪造「已核实」标记；可开启 `requireVerify` 强制核实）。
+> **前端重写** · 前端合并为零依赖原生 JS 单文件（`public/app.js`，删除 Hook 式 `adapt.js`），L 冷灰浅色唯一主题；红皮/刀皮字段带本地皮肤图鉴点选（`data/skins.json` 种子，热加载），三角洲基础数据来自 delta-force-core（`data/df.json`，每日自动更新）。
 >
 > **v1.4.0** · 安全修复：备份/快照/导出脱敏（不带管理员哈希与 WebDAV 密码）、联系电话永不下发前台、默认密码未改时服务端拒绝后台接口、反代真实 IP 限流（TRUST_PROXY）、WebDAV 跨源重定向不带凭据。
 >
@@ -15,7 +15,7 @@
 ### 面向访客
 - **商品浏览** — 搜索、多条件筛选、排序、卡片 / 表格双视图、详情展开、一键复制编号与完整信息；L 冷灰浅色主题，手机端自适应。
 - **自助上架** — 访客提交账号资料（选填截图），进入待审核队列，店主通过后才展示。
-- **扫码核实** — 店主配置 Relink API Key 后，访客上架时可扫 QQ / 微信二维码核实哈夫币、角色皮肤与刀皮并自动填表，展示带「已核实」标记；核实为加分项，店主也可开启强制核实。
+- **皮肤点选** — 红皮/刀皮字段可从内置图鉴点选（支持搜索筛选），图鉴未收录的新皮肤可手动输入追加。
 - **信息透明** — 客服悬浮窗（微信 / QQ / 电话 / 二维码）、公告弹窗、租赁协议，均可后台配置。
 
 ### 面向店主
@@ -65,7 +65,7 @@ HOST=127.0.0.1 PORT=8080 node server.js
 ├── server.js            # 零依赖后端：API、鉴权、静态服务、备份、WebDAV 同步
 ├── public/
 │   ├── index.html       # 页面骨架（前台 + 后台）
-│   ├── app.js           # 全部前端逻辑：前台橱窗、后台、字段编辑、客服/公告/协议、WebDAV、扫码核实
+│   ├── app.js           # 全部前端逻辑：前台橱窗、后台、字段编辑、客服/公告/协议、WebDAV、皮肤图鉴点选
 │   └── style.css        # 样式（L 冷灰浅色唯一主题，响应式）
 ├── data/                # 运行数据（已 gitignore，不入库）
 │   ├── db.json          # 数据库文件
@@ -112,7 +112,7 @@ shopctl uninstall   # 卸载（自动先备份数据）
 - 管理接口 `Cache-Control: no-store`，防止敏感数据被代理 / 浏览器缓存。
 - 静态服务拒绝隐藏文件、数据目录访问与路径穿越；非 GET / HEAD 请求返回 405。
 - 公告 / 协议等富文本经白名单清洗（基于 DOMParser），杜绝 XSS。
-- 后台登录、自助上架、公开扫码核实接口均有限流；核实标记只认服务端 session 结果，前端提交的 verified 字段一律忽略；会话 HttpOnly + SameSite=Lax，HTTPS 下自动加 Secure。
+- 后台登录、自助上架接口均有限流；会话 HttpOnly + SameSite=Lax，HTTPS 下自动加 Secure。
 - WebDAV 密码明文保存在服务器数据文件（权限 0600），不下发浏览器；备份/快照/导出已脱敏，不含 WebDAV 密码与管理员密码哈希。远程备份文件名有白名单校验，防路径穿越。
 
 ## 数据说明
