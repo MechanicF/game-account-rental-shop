@@ -162,9 +162,10 @@ function applyFieldConfig() {
   // 旧版单字段 skins（红皮或刀皮）自动拆为红皮+刀皮两字段
   const si = FIELDS.findIndex(fd => fd.key === 'skins');
   if (si >= 0 && !FIELDS.some(fd => fd.key === 'redSkins')) {
-    FIELDS.splice(si, 1,
-      { key:'redSkins', label:'红皮', short:'红皮', wide:true, type:'skins', skins:true, multi:true, catalog:'redSkins', note:'从图鉴选择，可手动追加' },
-      { key:'daggerSkins', label:'刀皮', short:'刀皮', wide:true, type:'skins', skins:true, multi:true, catalog:'daggerSkins', note:'从图鉴选择，可手动追加' });
+    const hasDagger = FIELDS.some(fd => fd.key === 'daggerSkins' || /刀皮/.test(fd.label || ''));
+    const split = [{ key:'redSkins', label:'红皮', short:'红皮', wide:true, type:'skins', skins:true, multi:true, catalog:'redSkins', note:'从图鉴选择，可手动追加' }];
+    if (!hasDagger) split.push({ key:'daggerSkins', label:'刀皮', short:'刀皮', wide:true, type:'skins', skins:true, multi:true, catalog:'daggerSkins', note:'从图鉴选择，可手动追加' });
+    FIELDS.splice(si, 1, ...split);
   }
   genFields('formFields', 'f_');
   genFields('applyFields', 'a_');
