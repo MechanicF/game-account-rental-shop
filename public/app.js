@@ -483,12 +483,12 @@ function tableCols() {
 function tableHTML(list) {
   const cols = tableCols();
   const hiddenCols = visibleFields().filter(fd => !cols.includes(fd));
-  const widths = ['150px'].concat(cols.map(fd => fd.frozen ? '110px' : (fd.multi || fd.textarea) ? 'minmax(170px,2fr)' : 'minmax(92px,1fr)')).concat(['96px', '150px']);
+  const widths = ['170px'].concat(cols.map(fd => (fd.multi || fd.textarea) ? '230px' : '112px')).concat(['96px', '176px']);
   const tpl = 'grid-template-columns:' + widths.join(' ');
-  let frozenLeft = 150;
+  let frozenLeft = 170;
   const frozenStyle = cols.map(fd => {
     if (!fd.frozen) return '';
-    const s = 'left:' + frozenLeft + 'px'; frozenLeft += 110; return s;
+    const s = 'left:' + frozenLeft + 'px'; frozenLeft += (fd.multi || fd.textarea) ? 230 : 112; return s;
   });
   const arrow = k => view.sortKey === k ? (view.sortDir < 0 ? ' ▾' : ' ▴') : '';
   let html = '<div class="table-wrap"><div class="trow thead" style="' + tpl + '">'
